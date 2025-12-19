@@ -101,19 +101,31 @@ int core0_main(void){
     // 不再显示额外提示，直接开始显示图像
 #endif
 
-    // 主循环：显示二值化图像（不使用逆透视变换）
+    // 主循环：显示逆透视变换后的二值化图像和边线
     while(TRUE)
     {
         // 检查摄像头是否有有效数据
         if(mt9v03x_finish_flag)
         {
-            // 生成原始图像的二值化图像（不使用逆透视变换）
-            // 使用 getThresOrigin() 基于原始图像计算阈值，然后进行二值化
+            // 1. 生成原始图像的二值化图像
             genBinaryImage();
             
-            // 显示二值化图像（使用灰度图显示函数，因为二值化图像是0和255的灰度图）
-            // binaryImg 的尺寸是 [MT9V03X_H][MT9V03X_W] = [120][188]
-            ips114_show_gray_image(0, 0, (uint8*)binaryImg, MT9V03X_W, MT9V03X_H, ips114_width_max, ips114_height_max, 0);
+            // 2. 将二值化图像进行逆透视变换到outImg
+            genBinaryImageIPT();
+            
+            // 3. 将边线点转换到逆透视变换后的坐标并标记（十字标记）
+            // 注意：需要先调用 imageProcess() 进行边线检测（在cpu1_main.c中调用）
+            convertBorderPointsToIPT();
+            
+            // 4. 将中线点标记到逆透视变换后的图像上（圆点标记）
+            // 注意：需要先调用 getTrackMethod() 生成中线（在cpu1_main.c中调用）
+            convertTrackPointsToIPT();
+            
+            // 5. 显示逆透视变换后的二值化图像（带边线和中线标记）
+            // outImg 的尺寸是 [MAXY][MAXX] = [120][188]
+            // 边线点：十字标记（反转颜色）
+            // 中线点：圆点标记（3x3实心方块，反转颜色）
+            ips114_show_gray_image(0, 0, (uint8*)outImg, MAXX, MAXY, ips114_width_max, ips114_height_max, 0);
             
             mt9v03x_finish_flag = 0;
         }

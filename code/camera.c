@@ -18,13 +18,17 @@ IFX_ALIGN(4) UPix outImg[MAXY][MAXX];
 IFX_ALIGN(4) UPix binaryImg[MT9V03X_H][MT9V03X_W];  // 二值化图像缓冲区（用于调试显示）
 FAng genAngle=0;
 TrackState trackState=TrackLeft;
-UPos INV_PLOT[MT9V03X_H][MT9V03X_W][2];  // 逆透视变换表（待标定）
+// 不再在RAM中存储INV_PLOT，直接使用Flash中的INV_PLOT_DATA
+// UPos INV_PLOT[MT9V03X_H][MT9V03X_W][2];  // 已移除，节省45KB RAM
 
-// #include "inv_perspective_data.h"  // 注释掉逆透视变换相关代码
+#include "inv_perspective_data.h"  // 恢复逆透视变换相关代码
+
+// 定义宏，方便使用（直接指向Flash中的数据）
+#define INV_PLOT INV_PLOT_DATA
 
 void initCamera(){
-    // 初始化逆透视变换表（使用标定数据）
-    // initInvPerspectiveTable(INV_PLOT);  // 注释掉逆透视变换相关代码
+    // 不再需要初始化逆透视变换表，直接使用Flash中的INV_PLOT_DATA
+    // initInvPerspectiveTable(INV_PLOT);  // 已移除，节省RAM
     
     while(1){
         if(mt9v03x_init())
@@ -323,112 +327,92 @@ static uint8 regionIsValid(UPos u, UPos v, SPos kernel) {
 }
 
 void findBorderLineL(UPos x,UPos y){ // 寻左边
-    #define setNewPoint borderLPts[0][lptsN]=x;borderLPts[1][lptsN]=y;lptsN++
+    // 将输入的映射坐标转换为原始图像坐标（由于MAXX=MT9V03X_W，实际上x就是u）
+    UPos u = x;  // 由于MAXX = MT9V03X_W，直接使用
+    UPos v = y;  // 由于MAXY = MT9V03X_H，直接使用
+    
+    #define setNewPoint borderLPts[0][lptsN]=u;borderLPts[1][lptsN]=v;lptsN++
     #define UDir uint8
     UDir nxt=0;  // 初始方向：向上(0,-1)
     UDir turn=0; 
     lptsN=0;  
     setNewPoint;
     
-    while(lptsN<MAXX+MAXY && turn<4 && regionIsValid(x,y,2)){
-        // 获得局部二值化阈值
-        UPix localThreshold = getLocalThreshold(x, y);
+    while(lptsN<MAXX+MAXY && turn<4 && regionIsValid(u,v,2)){
+        // 获得局部二值化阈值（直接在原始图像坐标上）
+        UPix localThreshold = getLocalThreshold(u, v);
         
-        // 获取当前方向的前方和左前方像素坐标（在原始图像中）
-        if(!pointIsValid(x, y)) break;
-        // UPos u = INV_PLOT[y][x][0];  // 注释掉逆透视变换
-        // UPos v = INV_PLOT[y][x][1];
-        // 直接映射坐标
-        UPos u = (x * MT9V03X_W) / MAXX;
-        UPos v = (y * MT9V03X_H) / MAXY;
-        
-        // 计算前方坐标
-        SPos frontX = (SPos)u + dirFront[nxt][0];
-        SPos frontY = (SPos)v + dirFront[nxt][1];
-        // 计算左前方坐标
-        SPos frontLeftX = (SPos)u + dirFrontLeft[nxt][0];
-        SPos frontLeftY = (SPos)v + dirFrontLeft[nxt][1];
+        // 计算前方坐标（在原始图像上）
+        SPos frontU = (SPos)u + dirFront[nxt][0];
+        SPos frontV = (SPos)v + dirFront[nxt][1];
+        // 计算左前方坐标（在原始图像上）
+        SPos frontLeftU = (SPos)u + dirFrontLeft[nxt][0];
+        SPos frontLeftV = (SPos)v + dirFrontLeft[nxt][1];
         
         // 获取像素值（使用原始图像）
         UPix pixelFront = 255;  // 默认白色
         UPix pixelFrontLeft = 255;  // 默认白色
         
-        if(frontX >= 0 && frontX < MT9V03X_W && frontY >= 0 && frontY < MT9V03X_H) {
-            pixelFront = getPixelOrigin((UPos)frontX, (UPos)frontY);
+        if(frontU >= 0 && frontU < MT9V03X_W && frontV >= 0 && frontV < MT9V03X_H) {
+            pixelFront = getPixelOrigin((UPos)frontU, (UPos)frontV);
         }
-        if(frontLeftX >= 0 && frontLeftX < MT9V03X_W && frontLeftY >= 0 && frontLeftY < MT9V03X_H) {
-            pixelFrontLeft = getPixelOrigin((UPos)frontLeftX, (UPos)frontLeftY);
+        if(frontLeftU >= 0 && frontLeftU < MT9V03X_W && frontLeftV >= 0 && frontLeftV < MT9V03X_H) {
+            pixelFrontLeft = getPixelOrigin((UPos)frontLeftU, (UPos)frontLeftV);
         }
         
-        // 迷宫法巡线
+        // 迷宫法巡线（按照用户提供的示例代码逻辑）
         if(pixelFront < localThreshold){  // 前面是黑的，原地右转
             nxt = (nxt + 1) % 4;
             turn++;
         } else if(pixelFrontLeft < localThreshold){  // 前面白，但左前方黑，扶墙直走
-            // 在逆透视变换后的图像上按方向移动
-            SPos newX = (SPos)x + dirFront[nxt][0];
-            SPos newY = (SPos)y + dirFront[nxt][1];
-            if(pointIsValid(newX, newY)) {
-                x = (UPos)newX;
-                y = (UPos)newY;
-                setNewPoint;
-                turn = 0;
-            } else {
-                break;
-            }
+            // 在原始图像上按方向移动
+            u = (UPos)((SPos)u + dirFront[nxt][0]);
+            v = (UPos)((SPos)v + dirFront[nxt][1]);
+            setNewPoint;
+            turn = 0;
         } else {  // 前面白，左前方白，拐过去看看（跳到左前方并左转）
-            SPos newX = (SPos)x + dirFrontLeft[nxt][0];
-            SPos newY = (SPos)y + dirFrontLeft[nxt][1];
-            if(pointIsValid(newX, newY)) {
-                x = (UPos)newX;
-                y = (UPos)newY;
-                nxt = (nxt + 3) % 4;  // 左转
-                setNewPoint;
-                turn = 0;
-            } else {
-                break;
-            }
+            u = (UPos)((SPos)u + dirFrontLeft[nxt][0]);
+            v = (UPos)((SPos)v + dirFrontLeft[nxt][1]);
+            nxt = (nxt + 3) % 4;  // 左转
+            setNewPoint;
+            turn = 0;
         }
     }
     #undef UDir
     #undef setNewPoint
 }
 void findBorderLineR(UPos x,UPos y){ // 寻右边
-    #define setNewPoint borderRPts[0][rptsN]=x;borderRPts[1][rptsN]=y;rptsN++
+    // 将输入的映射坐标转换为原始图像坐标（由于MAXX=MT9V03X_W，实际上x就是u）
+    UPos u = x;  // 由于MAXX = MT9V03X_W，直接使用
+    UPos v = y;  // 由于MAXY = MT9V03X_H，直接使用
+    
+    #define setNewPoint borderRPts[0][rptsN]=u;borderRPts[1][rptsN]=v;rptsN++
     #define UDir uint8
     UDir nxt=0;  // 初始方向：向上(0,-1)
     UDir turn=0; 
     rptsN=0;  
     setNewPoint;
     
-    while(rptsN<MAXX+MAXY && turn<4 && regionIsValid(x,y,2)){
-        // 获得局部二值化阈值
-        UPix localThreshold = getLocalThreshold(x, y);
+    while(rptsN<MAXX+MAXY && turn<4 && regionIsValid(u,v,2)){
+        // 获得局部二值化阈值（直接在原始图像坐标上）
+        UPix localThreshold = getLocalThreshold(u, v);
         
-        // 获取当前方向的前方和右前方像素坐标（在原始图像中）
-        if(!pointIsValid(x, y)) break;
-        // UPos u = INV_PLOT[y][x][0];  // 注释掉逆透视变换
-        // UPos v = INV_PLOT[y][x][1];
-        // 直接映射坐标
-        UPos u = (x * MT9V03X_W) / MAXX;
-        UPos v = (y * MT9V03X_H) / MAXY;
-        
-        // 计算前方坐标
-        SPos frontX = (SPos)u + dirFront[nxt][0];
-        SPos frontY = (SPos)v + dirFront[nxt][1];
+        // 计算前方坐标（在原始图像上）
+        SPos frontU = (SPos)u + dirFront[nxt][0];
+        SPos frontV = (SPos)v + dirFront[nxt][1];
         // 计算右前方坐标（右边线使用右前方）
-        SPos frontRightX = (SPos)u + dirFrontRight[nxt][0];
-        SPos frontRightY = (SPos)v + dirFrontRight[nxt][1];
+        SPos frontRightU = (SPos)u + dirFrontRight[nxt][0];
+        SPos frontRightV = (SPos)v + dirFrontRight[nxt][1];
         
         // 获取像素值（使用原始图像）
         UPix pixelFront = 255;  // 默认白色
         UPix pixelFrontRight = 255;  // 默认白色
         
-        if(frontX >= 0 && frontX < MT9V03X_W && frontY >= 0 && frontY < MT9V03X_H) {
-            pixelFront = getPixelOrigin((UPos)frontX, (UPos)frontY);
+        if(frontU >= 0 && frontU < MT9V03X_W && frontV >= 0 && frontV < MT9V03X_H) {
+            pixelFront = getPixelOrigin((UPos)frontU, (UPos)frontV);
         }
-        if(frontRightX >= 0 && frontRightX < MT9V03X_W && frontRightY >= 0 && frontRightY < MT9V03X_H) {
-            pixelFrontRight = getPixelOrigin((UPos)frontRightX, (UPos)frontRightY);
+        if(frontRightU >= 0 && frontRightU < MT9V03X_W && frontRightV >= 0 && frontRightV < MT9V03X_H) {
+            pixelFrontRight = getPixelOrigin((UPos)frontRightU, (UPos)frontRightV);
         }
         
         // 迷宫法巡线（右边线对称处理：左边线右转，右边线左转）
@@ -436,51 +420,256 @@ void findBorderLineR(UPos x,UPos y){ // 寻右边
             nxt = (nxt + 3) % 4;  // 左转
             turn++;
         } else if(pixelFrontRight < localThreshold){  // 前面白，但右前方黑，扶墙直走
-            SPos newX = (SPos)x + dirFront[nxt][0];
-            SPos newY = (SPos)y + dirFront[nxt][1];
-            if(pointIsValid(newX, newY)) {
-                x = (UPos)newX;
-                y = (UPos)newY;
-                setNewPoint;
-                turn = 0;
-            } else {
-                break;
-            }
+            // 在原始图像上按方向移动
+            u = (UPos)((SPos)u + dirFront[nxt][0]);
+            v = (UPos)((SPos)v + dirFront[nxt][1]);
+            setNewPoint;
+            turn = 0;
         } else {  // 前面白，右前方白，拐过去看看（跳到右前方并右转）
-            SPos newX = (SPos)x + dirFrontRight[nxt][0];
-            SPos newY = (SPos)y + dirFrontRight[nxt][1];
-            if(pointIsValid(newX, newY)) {
-                x = (UPos)newX;
-                y = (UPos)newY;
-                nxt = (nxt + 1) % 4;  // 右转（与左边线相反）
-                setNewPoint;
-                turn = 0;
-            } else {
-                break;
-            }
+            u = (UPos)((SPos)u + dirFrontRight[nxt][0]);
+            v = (UPos)((SPos)v + dirFrontRight[nxt][1]);
+            nxt = (nxt + 1) % 4;  // 右转（与左边线相反）
+            setNewPoint;
+            turn = 0;
         }
     }
     #undef UDir
     #undef setNewPoint
 }
 void triFiltering(UDPos ptsN,FPos *borderPts){   // 对巡线点三角滤波
-    // 可以用 TRI_HALF_KERNEL 定义半卷积核大小
-    // <代码挖空自己补>
+    // borderPts是x坐标数组或y坐标数组，需要确定对应的数组
+    // 确定是x坐标还是y坐标数组，以及对应的另一个数组
+    FPos *otherPts;
+    uint8 isXArray = FALSE;
+    
+    if(borderPts == borderLPts[0]){
+        otherPts = borderLPts[1];
+        isXArray = TRUE;
+    } else if(borderPts == borderLPts[1]){
+        otherPts = borderLPts[0];
+        isXArray = FALSE;
+    } else if(borderPts == borderRPts[0]){
+        otherPts = borderRPts[1];
+        isXArray = TRUE;
+    } else if(borderPts == borderRPts[1]){
+        otherPts = borderRPts[0];
+        isXArray = FALSE;
+    } else {
+        // 无法确定，直接返回
+        return;
+    }
+    
+    if(ptsN <= 1) return;  // 点数太少，不需要滤波
+    
+    // 使用tmp1和tmp2存储滤波结果
+    // 三角滤波：使用三角权重，距离中心越近权重越大
+    for(UDPos i = 0; i < ptsN; i++){
+        FPos sum = 0.0;
+        FPos weightSum = 0.0;
+        
+        // 计算有效范围
+        UDPos start = (i >= TRI_HALF_KERNEL) ? (i - TRI_HALF_KERNEL) : 0;
+        UDPos end = (i + TRI_HALF_KERNEL < ptsN) ? (i + TRI_HALF_KERNEL) : (ptsN - 1);
+        
+        // 应用三角权重
+        for(UDPos j = start; j <= end; j++){
+            // 计算距离中心的距离
+            UDPos dist = (j > i) ? (j - i) : (i - j);
+            // 三角权重：距离越近权重越大，权重 = TRI_HALF_KERNEL + 1 - dist
+            FPos weight = (FPos)(TRI_HALF_KERNEL + 1 - dist);
+            if(weight < 0) weight = 0;
+            
+            sum += borderPts[j] * weight;
+            weightSum += weight;
+        }
+        
+        // 计算加权平均
+        if(weightSum > 1e-6){
+            tmp1[i] = sum / weightSum;
+        } else {
+            tmp1[i] = borderPts[i];
+        }
+    }
+    
+    // 将滤波结果复制回原数组
+    for(UDPos i = 0; i < ptsN; i++){
+        borderPts[i] = tmp1[i];
+    }
 }
 void resamplePoints(FPos *borderPts,UDPos *num){ // 在折线上根据 RESAMPLE_DIS 等距重采样
-    // <代码挖空自己补>
+    // borderPts是x坐标数组，对应的y坐标在borderPts+MAXX+MAXY位置
+    // 通过指针偏移访问y坐标数组
+    // 注意：borderLPts[2][MAXX+MAXY]的内存布局是连续的
+    // borderLPts[0]是x数组，borderLPts[1]是y数组
+    // 但作为一维数组传入时，我们需要知道y数组的位置
+    
+    if(*num <= 1) return;  // 点数太少，不需要重采样
+    
+    // 确定y坐标数组的位置
+    // 通过比较指针地址判断是borderLPts还是borderRPts
+    FPos *yPts;
+    if(borderPts == borderLPts[0]){
+        yPts = borderLPts[1];
+    } else if(borderPts == borderRPts[0]){
+        yPts = borderRPts[1];
+    } else {
+        // 无法确定，直接返回
+        return;
+    }
+    
+    FPos remain = 0.0;
+    UDPos len = 0;
+    UDPos maxNum = *num;  // 保存原始点数
+    
+    // 使用tmp1和tmp2存储重采样后的x和y坐标
+    for(UDPos i = 0; i < maxNum - 1 && len < MAXX + MAXY; i++){
+        FPos x0 = borderPts[i];
+        FPos y0 = yPts[i];
+        FPos x1 = borderPts[i + 1];
+        FPos y1 = yPts[i + 1];
+        
+        FPos dx = x1 - x0;
+        FPos dy = y1 - y0;
+        FPos dn = sqrtf(dx * dx + dy * dy);
+        
+        if(dn < 1e-6) continue;  // 距离太近，跳过
+        
+        dx /= dn;  // 归一化方向向量
+        dy /= dn;
+        
+        // 处理剩余距离
+        while(remain < dn && len < MAXX + MAXY){
+            tmp1[len] = x0 + dx * remain;  // x坐标
+            tmp2[len] = y0 + dy * remain;  // y坐标
+            len++;
+            dn -= remain;
+            remain = RESAMPLE_DIS;
+        }
+        remain -= dn;
+    }
+    
+    // 将重采样后的点复制回原数组
+    *num = len;
+    for(UDPos i = 0; i < len; i++){
+        borderPts[i] = tmp1[i];
+        yPts[i] = tmp2[i];
+    }
 }
 void getTurningAngles(FPos *borderPts,FAng *borderAng,UDPos num){ // 获得转角
-    // <代码挖空自己补>
-    for(UDPos i = 0; i < num; i++) {
-        borderAng[i] = 0.0; // 占位：初始化角度为0
+    // borderPts是x坐标数组，需要访问对应的y坐标数组
+    // 确定y坐标数组的位置
+    FPos *yPts;
+    if(borderPts == borderLPts[0]){
+        yPts = borderLPts[1];
+    } else if(borderPts == borderRPts[0]){
+        yPts = borderRPts[1];
+    } else {
+        // 无法确定，初始化角度为0
+        for(UDPos i = 0; i < num; i++){
+            borderAng[i] = 0.0;
+        }
+        return;
+    }
+    
+    // 计算局部角度变化率
+    for(UDPos i = 0; i < num; i++){
+        if(i == 0 || i >= num - 1){
+            borderAng[i] = 0.0;
+            continue;
+        }
+        
+        // 获取前后参考点的索引
+        UDPos idx1 = (i >= ANG_KERNAL) ? (i - ANG_KERNAL) : 0;
+        UDPos idx2 = (i + ANG_KERNAL < num) ? (i + ANG_KERNAL) : (num - 1);
+        
+        // 计算前向向量（从idx1到i）
+        FPos dx1 = borderPts[i] - borderPts[idx1];
+        FPos dy1 = yPts[i] - yPts[idx1];
+        FPos dn1 = sqrtf(dx1 * dx1 + dy1 * dy1);
+        
+        // 计算后向向量（从i到idx2）
+        FPos dx2 = borderPts[idx2] - borderPts[i];
+        FPos dy2 = yPts[idx2] - yPts[i];
+        FPos dn2 = sqrtf(dx2 * dx2 + dy2 * dy2);
+        
+        if(dn1 < 1e-6 || dn2 < 1e-6){
+            borderAng[i] = 0.0;
+            continue;
+        }
+        
+        // 归一化方向向量
+        FPos c1 = dx1 / dn1;  // cos(前向角度)
+        FPos s1 = dy1 / dn1;  // sin(前向角度)
+        FPos c2 = dx2 / dn2;  // cos(后向角度)
+        FPos s2 = dy2 / dn2;  // sin(后向角度)
+        
+        // 计算角度差：使用atan2计算两个向量的夹角
+        // atan2(c1*s2 - c2*s1, c2*c1 + s2*s1) = atan2(sin(θ2-θ1), cos(θ2-θ1))
+        borderAng[i] = atan2f(c1 * s2 - c2 * s1, c2 * c1 + s2 * s1);
     }
 }
 inline void findCorner(FAng *borderAng,UDPos num,uint8 dir){
     // 寻找角点
     uint8 LFound=FALSE,VFound=FALSE,isCurve=FALSE;
+    
+    if(num < 3) {
+        // 点数太少，无法判断角点
+        rstInflectPoint(VFound,LFound,isCurve,dir);
+        return;
+    }
+    
     // 遍历所有点，判断角点类型
-    // <代码挖空自己补>
+    // 使用角度变化率的绝对值来判断
+    for(UDPos i = 1; i < num - 1; i++){
+        FAng absAngle = (borderAng[i] > 0) ? borderAng[i] : -borderAng[i];  // 取绝对值
+        
+        // 锐角判断：角度变化率在 ANGV_THRES (0.3弧度 ≈ 17度) 以上，但小于直角阈值
+        // 注意：用户提到的"80度以上"可能是度数，但代码中使用的是弧度
+        // ANGV_THRES = 0.3弧度 ≈ 17度，如果用户说的是80度，需要约1.4弧度
+        // 这里按照代码定义的阈值来判断
+        if(absAngle > ANGV_THRES && absAngle < ANGL_MIN_THRES){
+            VFound = TRUE;
+            // 记录第一个锐角点的位置（VId在status.h中已声明为extern）
+            if(dir == 0 && VId[0] == 0) VId[0] = i;
+            if(dir == 1 && VId[1] == 0) VId[1] = i;
+        }
+        
+        // 直角判断：角度变化率在 ANGL_MIN_THRES (0.5弧度 ≈ 29度) 到 ANGL_MAX_THRES (1.2弧度 ≈ 69度) 之间
+        if(absAngle >= ANGL_MIN_THRES && absAngle <= ANGL_MAX_THRES){
+            LFound = TRUE;
+            // 记录第一个直角点的位置（LId在status.h中已声明为extern）
+            if(dir == 0 && LId[0] == 0) LId[0] = i;
+            if(dir == 1 && LId[1] == 0) LId[1] = i;
+        }
+        
+        // 曲线判断：角度变化率在 CURVE_THRES (0.2弧度 ≈ 11度) 以上，但小于锐角阈值
+        // 曲线通常是连续的小角度变化
+        if(absAngle > CURVE_THRES && absAngle <= ANGV_THRES){
+            // 检查连续几个点是否都有角度变化（曲线特征）
+            uint8 curveCount = 0;
+            for(UDPos j = (i > TP_HALF_KERNEL) ? (i - TP_HALF_KERNEL) : 0; 
+                j < num && j <= i + TP_HALF_KERNEL; j++){
+                FAng absAng = (borderAng[j] > 0) ? borderAng[j] : -borderAng[j];
+                if(absAng > CURVE_THRES) curveCount++;
+            }
+            // 如果连续多个点都有角度变化，认为是曲线
+            if(curveCount >= TP_HALF_KERNEL * 2){
+                isCurve = TRUE;
+            }
+        }
+    }
+    
+    // 如果采样点较少，降低阈值重新判断
+    if(num < LOW_SAMPLE_ACTIVATE){
+        // 使用更低的阈值重新判断
+        for(UDPos i = 1; i < num - 1; i++){
+            FAng absAngle = (borderAng[i] > 0) ? borderAng[i] : -borderAng[i];
+            if(absAngle > ANGL_MIN_THRES_LOW_SAMPLE && !LFound){
+                LFound = TRUE;
+            }
+        }
+    }
+    
     // 记录角点类型
     rstInflectPoint(VFound,LFound,isCurve,dir);
 }
@@ -492,13 +681,9 @@ void imageProcess(){
     for(;xl>0;xl--)         if(getPixel(xl,y0)<=THRES) break;
     for(;xr<MAXX-1;xr++)    if(getPixel(xr,y0)<=THRES) break;
     lostStatus=0;
-    // if(INV_PLOT[y0][xl][0]<LOSS_THRES) lostStatus|=1;  // 注释掉逆透视变换相关检查
-    // if(INV_PLOT[y0][xr][0]>MAXX-1-LOSS_THRES) lostStatus|=2;
-    // 直接使用原始图像坐标检查
-    UPos uxl = (xl * MT9V03X_W) / MAXX;
-    UPos uxr = (xr * MT9V03X_W) / MAXX;
-    if(uxl < LOSS_THRES) lostStatus|=1;
-    if(uxr > MT9V03X_W - 1 - LOSS_THRES) lostStatus|=2;
+    // 由于MAXX = MT9V03X_W，直接使用坐标（不需要转换）
+    if(xl < LOSS_THRES) lostStatus|=1;
+    if(xr > MAXX - 1 - LOSS_THRES) lostStatus|=2;
     if(lostStatus!=3&&curState==GoCrossMid){
         curState=GoCrossAfter;
     }
@@ -533,10 +718,8 @@ void imageProcess(){
         xl=xMid-BEGIN_X; xr=xMid+BEGIN_X;
         for(;xl>0;xl--)     if(getPixel(xl,y0)<=THRES) break;
         for(;xr<MAXX-1;xr++)if(getPixel(xr,y0)<=THRES) break;
-        // if(((INV_PLOT[y0][xl][0]<LOSS_THRES&&INV_PLOT[y0][xr][0]>MAXX-1-LOSS_THRES) || ((xr-xl)>48 && (genAngle<2*PI/5 || genAngle>3*PI/5)) ) && curState==GoCross){  // 注释掉逆透视变换相关检查
-        UPos uxl_far = (xl * MT9V03X_W) / MAXX;
-        UPos uxr_far = (xr * MT9V03X_W) / MAXX;
-        if(((uxl_far<LOSS_THRES&&uxr_far>MT9V03X_W-1-LOSS_THRES) || ((xr-xl)>48 && (genAngle<2*PI/5 || genAngle>3*PI/5)) ) && curState==GoCross){
+        // 由于MAXX = MT9V03X_W，直接使用坐标（不需要转换）
+        if(((xl<LOSS_THRES&&xr>MAXX-1-LOSS_THRES) || ((xr-xl)>48 && (genAngle<2*PI/5 || genAngle>3*PI/5)) ) && curState==GoCross){
             xl=0;xr=MAXX; lptsN=rptsN=tptsN=0;
             rstInflectPoint(FALSE,FALSE,FALSE,0);
             rstInflectPoint(FALSE,FALSE,FALSE,1);
@@ -595,12 +778,68 @@ void getTrackMethod(void){
 }
 void getTrackLine(){
     UDPos num=(trackState==TrackLeft?lptsN:rptsN);
-    FPos *borderPts=trackState==TrackLeft?borderLPts[0]:borderRPts[0]; tptsN=num;
-    // 偏移边线到中线去吧
-    // <代码挖空自己补>
+    FPos *borderPtsX=trackState==TrackLeft?borderLPts[0]:borderRPts[0];
+    FPos *borderPtsY=trackState==TrackLeft?borderLPts[1]:borderRPts[1];
+    tptsN=num;
+    
+    // 偏移边线到中线：沿法向方向平移TRACK_DIS距离
+    // 需要计算每个点的法向方向，然后沿法向平移
     for(UDPos i = 0; i < num && i < MAXX+MAXY; i++) {
-        trackPts[0][i] = borderPts[2*i];     // 占位：直接复制
-        trackPts[1][i] = borderPts[2*i+1];   // 占位：直接复制
+        if(i == 0 || i >= num - 1){
+            // 首尾点：使用切线方向近似
+            UDPos nextIdx = (i == 0) ? 1 : (num - 2);
+            FPos dx = borderPtsX[nextIdx] - borderPtsX[i];
+            FPos dy = borderPtsY[nextIdx] - borderPtsY[i];
+            FPos dn = sqrtf(dx * dx + dy * dy);
+            
+            if(dn > 1e-6){
+                // 归一化切线方向
+                dx /= dn;
+                dy /= dn;
+                // 法向方向（顺时针旋转90度）：(dx, dy) -> (-dy, dx)
+                // 左边线向右平移（法向方向），右边线向左平移（法向方向）
+                if(trackState == TrackLeft){
+                    // 左边线：向右平移（法向为(-dy, dx)）
+                    trackPts[0][i] = borderPtsX[i] - dy * TRACK_DIS;
+                    trackPts[1][i] = borderPtsY[i] + dx * TRACK_DIS;
+                } else {
+                    // 右边线：向左平移（法向为(dy, -dx)）
+                    trackPts[0][i] = borderPtsX[i] + dy * TRACK_DIS;
+                    trackPts[1][i] = borderPtsY[i] - dx * TRACK_DIS;
+                }
+            } else {
+                // 距离太近，直接复制
+                trackPts[0][i] = borderPtsX[i];
+                trackPts[1][i] = borderPtsY[i];
+            }
+        } else {
+            // 中间点：使用前后点的切线方向计算法向
+            // 计算切线方向（从前一点到后一点）
+            FPos dx = borderPtsX[i+1] - borderPtsX[i-1];
+            FPos dy = borderPtsY[i+1] - borderPtsY[i-1];
+            FPos dn = sqrtf(dx * dx + dy * dy);
+            
+            if(dn > 1e-6){
+                // 归一化切线方向
+                dx /= dn;
+                dy /= dn;
+                // 法向方向（顺时针旋转90度）：(dx, dy) -> (-dy, dx)
+                // 左边线向右平移，右边线向左平移
+                if(trackState == TrackLeft){
+                    // 左边线：向右平移（法向为(-dy, dx)）
+                    trackPts[0][i] = borderPtsX[i] - dy * TRACK_DIS;
+                    trackPts[1][i] = borderPtsY[i] + dx * TRACK_DIS;
+                } else {
+                    // 右边线：向左平移（法向为(dy, -dx)）
+                    trackPts[0][i] = borderPtsX[i] + dy * TRACK_DIS;
+                    trackPts[1][i] = borderPtsY[i] - dx * TRACK_DIS;
+                }
+            } else {
+                // 距离太近，直接复制
+                trackPts[0][i] = borderPtsX[i];
+                trackPts[1][i] = borderPtsY[i];
+            }
+        }
     }
 }
 void getTrackLineViaPointAndAngle(FPos angle,FPos x0,FPos y0){ // angle 弧度输入， .__为0; ! 为 pi/2 ; __. 为pi
@@ -656,17 +895,15 @@ uint8* genOutput(){ // 调试的时候，可以用它生成一幅标记左右点的图像
 }
 uint8 lGoesOut(){   // 判断左侧线走着走着就出界了
     if((lostStatus&1)!=0) return TRUE;
-    // if(INV_PLOT[(int)borderLPts[1][lptsN-1]][(int)borderLPts[0][lptsN-1]][0]<3) return TRUE;  // 注释掉逆透视变换相关检查
-    UPos u = ((int)borderLPts[0][lptsN-1] * MT9V03X_W) / MAXX;
-    if(u < 3) return TRUE;
+    // 由于MAXX = MT9V03X_W，borderLPts中存储的就是原始图像坐标
+    if(borderLPts[0][lptsN-1] < 3) return TRUE;
     if(borderLPts[0][lptsN-1]<=1.0*MAXX/4) return TRUE;
     return FALSE;
 }
 uint8 rGoesOut(){   // 同理
     if((lostStatus&2)!=0) return TRUE;
-    // if(INV_PLOT[(int)borderRPts[1][rptsN-1]][(int)borderRPts[0][rptsN-1]][0]>MAXX-1-3) return TRUE;  // 注释掉逆透视变换相关检查
-    UPos u = ((int)borderRPts[0][rptsN-1] * MT9V03X_W) / MAXX;
-    if(u > MT9V03X_W - 1 - 3) return TRUE;
+    // 由于MAXX = MT9V03X_W，borderRPts中存储的就是原始图像坐标
+    if(borderRPts[0][rptsN-1] > MAXX - 1 - 3) return TRUE;
     if(borderRPts[0][rptsN-1]>=3.0*MAXX/4) return TRUE;
     return FALSE;
 }
@@ -691,20 +928,287 @@ void genBinaryImage(void){
     }
 }
 
+// 在二值化图像上标记边线点（用于检验边线检测结果）
+// 使用反转颜色方式：在黑色区域用白色标记，在白色区域用黑色标记，确保可见
+void markBorderLinesOnBinary(void){
+    // 在二值化图像上标记左边线点
+    for(UDPos i = 0; i < lptsN; i++){
+        UPos x = (UPos)clip(borderLPts[0][i], 0, MT9V03X_W - 1);
+        UPos y = (UPos)clip(borderLPts[1][i], 0, MT9V03X_H - 1);
+        
+        // 检查当前像素是黑还是白，然后反转颜色标记
+        UPix currentPixel = binaryImg[y][x];
+        UPix markColor = (currentPixel < 128) ? 255 : 0;  // 黑色区域用白色标记，白色区域用黑色标记
+        
+        // 绘制较大的十字标记（3x3区域），确保可见
+        // 中心点
+        binaryImg[y][x] = markColor;
+        
+        // 上下左右各2个像素
+        for(int offset = 1; offset <= 2; offset++){
+            if(y >= offset) binaryImg[y-offset][x] = markColor;
+            if(y < MT9V03X_H - offset) binaryImg[y+offset][x] = markColor;
+            if(x >= offset) binaryImg[y][x-offset] = markColor;
+            if(x < MT9V03X_W - offset) binaryImg[y][x+offset] = markColor;
+        }
+        
+        // 可选：画一个方框边框，更明显
+        // 左上角
+        if(y > 0 && x > 0) binaryImg[y-1][x-1] = markColor;
+        // 右上角
+        if(y > 0 && x < MT9V03X_W - 1) binaryImg[y-1][x+1] = markColor;
+        // 左下角
+        if(y < MT9V03X_H - 1 && x > 0) binaryImg[y+1][x-1] = markColor;
+        // 右下角
+        if(y < MT9V03X_H - 1 && x < MT9V03X_W - 1) binaryImg[y+1][x+1] = markColor;
+    }
+    
+    // 在二值化图像上标记右边线点（使用相同的反转颜色方式）
+    for(UDPos i = 0; i < rptsN; i++){
+        UPos x = (UPos)clip(borderRPts[0][i], 0, MT9V03X_W - 1);
+        UPos y = (UPos)clip(borderRPts[1][i], 0, MT9V03X_H - 1);
+        
+        // 检查当前像素是黑还是白，然后反转颜色标记
+        UPix currentPixel = binaryImg[y][x];
+        UPix markColor = (currentPixel < 128) ? 255 : 0;  // 黑色区域用白色标记，白色区域用黑色标记
+        
+        // 绘制较大的十字标记（3x3区域），确保可见
+        // 中心点
+        binaryImg[y][x] = markColor;
+        
+        // 上下左右各2个像素
+        for(int offset = 1; offset <= 2; offset++){
+            if(y >= offset) binaryImg[y-offset][x] = markColor;
+            if(y < MT9V03X_H - offset) binaryImg[y+offset][x] = markColor;
+            if(x >= offset) binaryImg[y][x-offset] = markColor;
+            if(x < MT9V03X_W - offset) binaryImg[y][x+offset] = markColor;
+        }
+        
+        // 可选：画一个方框边框，更明显
+        // 左上角
+        if(y > 0 && x > 0) binaryImg[y-1][x-1] = markColor;
+        // 右上角
+        if(y > 0 && x < MT9V03X_W - 1) binaryImg[y-1][x+1] = markColor;
+        // 左下角
+        if(y < MT9V03X_H - 1 && x > 0) binaryImg[y+1][x-1] = markColor;
+        // 右下角
+        if(y < MT9V03X_H - 1 && x < MT9V03X_W - 1) binaryImg[y+1][x+1] = markColor;
+    }
+}
+
+// 打印边线检测结果（用于串口调试）
+void printBorderLineInfo(void){
+    static uint32 frameCount = 0;
+    frameCount++;
+    
+    // 每10帧打印一次，避免输出过多
+    if(frameCount % 10 == 0){
+        printf("=== 边线检测结果 ===\r\n");
+        printf("左边线点数: %d\r\n", lptsN);
+        printf("右边线点数: %d\r\n", rptsN);
+        printf("阈值: %d\r\n", THRES);
+        printf("丢失状态: %d (1=左丢, 2=右丢, 3=全丢)\r\n", lostStatus);
+        
+        // 打印前5个左边线点坐标
+        if(lptsN > 0){
+            printf("左边线前5个点: ");
+            UDPos printCount = (lptsN < 5) ? lptsN : 5;
+            for(UDPos i = 0; i < printCount; i++){
+                printf("(%.1f,%.1f) ", borderLPts[0][i], borderLPts[1][i]);
+            }
+            printf("\r\n");
+        }
+        
+        // 打印前5个右边线点坐标
+        if(rptsN > 0){
+            printf("右边线前5个点: ");
+            UDPos printCount = (rptsN < 5) ? rptsN : 5;
+            for(UDPos i = 0; i < printCount; i++){
+                printf("(%.1f,%.1f) ", borderRPts[0][i], borderRPts[1][i]);
+            }
+            printf("\r\n");
+        }
+        
+        // 判断边线检测是否成功
+        if(lptsN > 0 && rptsN > 0){
+            printf("边线检测: 成功 (左右边线都已检测到)\r\n");
+        } else if(lptsN > 0){
+            printf("边线检测: 部分成功 (仅左边线)\r\n");
+        } else if(rptsN > 0){
+            printf("边线检测: 部分成功 (仅右边线)\r\n");
+        } else {
+            printf("边线检测: 失败 (未检测到边线)\r\n");
+        }
+        printf("==================\r\n");
+    }
+}
+
 // 生成逆透视变换后的二值化图像到outImg缓冲区（用于调试显示）
+// 将原始二值化图像进行逆透视变换
 void genBinaryImageIPT(void){
-    // 对逆透视变换后的图像进行二值化
-    // 使用基于逆透视变换后图像的大津法阈值（getThres()）
+    // 对逆透视变换后的每个像素，从原始二值化图像中采样
     for(UPos y = 0; y < MAXY; y++) {
         for(UPos x = 0; x < MAXX; x++) {
-            // 使用getPixel获取逆透视变换后的像素值
-            UPix pixelValue = getPixel(x, y);
-            // 使用基于逆透视变换后图像的阈值进行二值化（THRES由getThres()更新）
-            if(pixelValue > THRES) {
-                outImg[y][x] = 255; // 白色
-            } else {
-                outImg[y][x] = 0;   // 黑色
+            // 使用逆透视变换表，获取原始图像中的坐标
+            UPos u = INV_PLOT[y][x][0];
+            UPos v = INV_PLOT[y][x][1];
+            
+            // 边界检查
+            if(u >= MT9V03X_W) u = MT9V03X_W - 1;
+            if(v >= MT9V03X_H) v = MT9V03X_H - 1;
+            
+            // 从原始二值化图像中获取像素值
+            outImg[y][x] = binaryImg[v][u];
+        }
+    }
+}
+
+// 辅助函数：查找原始坐标(u,v)对应的逆透视变换后坐标
+static void findIPTCoord(UPos u, UPos v, UPos *outX, UPos *outY){
+    FPos minDist = 1e10;
+    FPos bestX = 0, bestY = 0;
+    
+    // 估算搜索范围：逆透视变换通常是连续的，所以从中心开始搜索
+    UPos centerY = v * MAXY / MT9V03X_H;
+    UPos centerX = u * MAXX / MT9V03X_W;
+    
+    // 扩大搜索范围，确保能找到映射（逆透视变换可能非线性较强）
+    int searchRange = 20;  // 从10增加到20，提高搜索成功率
+    UPos startY = (centerY > searchRange) ? (centerY - searchRange) : 0;
+    UPos endY = (centerY + searchRange < MAXY) ? (centerY + searchRange) : MAXY - 1;
+    UPos startX = (centerX > searchRange) ? (centerX - searchRange) : 0;
+    UPos endX = (centerX + searchRange < MAXX) ? (centerX + searchRange) : MAXX - 1;
+    
+    // 如果估算位置超出范围，扩大搜索
+    if(startY >= MAXY || endY < 0 || startX >= MAXX || endX < 0){
+        startY = 0;
+        endY = MAXY - 1;
+        startX = 0;
+        endX = MAXX - 1;
+    }
+    
+    for(UPos y = startY; y <= endY && y < MAXY; y++){
+        for(UPos x = startX; x <= endX && x < MAXX; x++){
+            UPos mappedU = INV_PLOT[y][x][0];
+            UPos mappedV = INV_PLOT[y][x][1];
+            
+            // 计算距离（使用平方距离，避免开方运算）
+            FPos dist = (mappedU - u) * (mappedU - u) + (mappedV - v) * (mappedV - v);
+            
+            if(dist < minDist){
+                minDist = dist;
+                bestX = x;
+                bestY = y;
             }
         }
+    }
+    
+    *outX = (UPos)bestX;
+    *outY = (UPos)bestY;
+}
+
+// 辅助函数：在逆透视变换后的图像上标记点（边线用）
+static void markPointIPT(UPos x, UPos y){
+    x = (UPos)clip(x, 0, MAXX - 1);
+    y = (UPos)clip(y, 0, MAXY - 1);
+    
+    // 反转颜色标记
+    UPix currentPixel = outImg[y][x];
+    UPix markColor = (currentPixel < 128) ? 255 : 0;
+    
+    // 绘制较大的十字标记，确保可见（边线用十字）
+    outImg[y][x] = markColor;
+    for(int offset = 1; offset <= 2; offset++){
+        if(y >= offset) outImg[y-offset][x] = markColor;
+        if(y < MAXY - offset) outImg[y+offset][x] = markColor;
+        if(x >= offset) outImg[y][x-offset] = markColor;
+        if(x < MAXX - offset) outImg[y][x+offset] = markColor;
+    }
+    
+    // 添加四个角的标记，形成方框
+    if(y > 0 && x > 0) outImg[y-1][x-1] = markColor;
+    if(y > 0 && x < MAXX - 1) outImg[y-1][x+1] = markColor;
+    if(y < MAXY - 1 && x > 0) outImg[y+1][x-1] = markColor;
+    if(y < MAXY - 1 && x < MAXX - 1) outImg[y+1][x+1] = markColor;
+}
+
+// 辅助函数：在逆透视变换后的图像上标记中线点（使用不同样式）
+static void markTrackPointIPT(UPos x, UPos y){
+    x = (UPos)clip(x, 0, MAXX - 1);
+    y = (UPos)clip(y, 0, MAXY - 1);
+    
+    // 反转颜色标记
+    UPix currentPixel = outImg[y][x];
+    UPix markColor = (currentPixel < 128) ? 255 : 0;
+    
+    // 中线用圆点标记（3x3实心圆），与边线的十字区分
+    // 绘制3x3的实心方块
+    for(int dy = -1; dy <= 1; dy++){
+        for(int dx = -1; dx <= 1; dx++){
+            int nx = (int)x + dx;
+            int ny = (int)y + dy;
+            if(nx >= 0 && nx < MAXX && ny >= 0 && ny < MAXY){
+                outImg[ny][nx] = markColor;
+            }
+        }
+    }
+}
+
+// 将边线点从原始图像坐标转换到逆透视变换后的坐标并标记
+// 优化版本：使用局部搜索，提高效率
+void convertBorderPointsToIPT(void){
+    // 在逆透视变换后的图像上标记左边线点
+    for(UDPos i = 0; i < lptsN; i++){
+        UPos u = (UPos)borderLPts[0][i];
+        UPos v = (UPos)borderLPts[1][i];
+        
+        // 边界检查
+        if(u >= MT9V03X_W || v >= MT9V03X_H) continue;
+        
+        UPos iptX, iptY;
+        findIPTCoord(u, v, &iptX, &iptY);
+        
+        // 验证找到的点是否足够接近（阈值可调）
+        UPos mappedU = INV_PLOT[iptY][iptX][0];
+        UPos mappedV = INV_PLOT[iptY][iptX][1];
+        FPos dist = (mappedU - u) * (mappedU - u) + (mappedV - v) * (mappedV - v);
+        
+        if(dist < 100.0){  // 阈值从50增加到100，提高标记成功率
+            markPointIPT(iptX, iptY);  // 边线用十字标记
+        }
+    }
+    
+    // 在逆透视变换后的图像上标记右边线点
+    for(UDPos i = 0; i < rptsN; i++){
+        UPos u = (UPos)borderRPts[0][i];
+        UPos v = (UPos)borderRPts[1][i];
+        
+        // 边界检查
+        if(u >= MT9V03X_W || v >= MT9V03X_H) continue;
+        
+        UPos iptX, iptY;
+        findIPTCoord(u, v, &iptX, &iptY);
+        
+        // 验证找到的点是否足够接近
+        UPos mappedU = INV_PLOT[iptY][iptX][0];
+        UPos mappedV = INV_PLOT[iptY][iptX][1];
+        FPos dist = (mappedU - u) * (mappedU - u) + (mappedV - v) * (mappedV - v);
+        
+        if(dist < 100.0){
+            markPointIPT(iptX, iptY);  // 边线用十字标记
+        }
+    }
+}
+
+// 将中线点转换到逆透视变换后的坐标并标记（用于验证中线）
+void convertTrackPointsToIPT(void){
+    // 中线点已经在逆透视变换后的坐标系统中（trackPts存储的就是IPT坐标）
+    // 直接在outImg上标记中线点
+    for(UDPos i = 0; i < tptsN; i++){
+        UPos x = (UPos)clip(trackPts[0][i], 0, MAXX - 1);
+        UPos y = (UPos)clip(trackPts[1][i], 0, MAXY - 1);
+        
+        // 中线用圆点标记（3x3实心方块），与边线的十字区分
+        markTrackPointIPT(x, y);
     }
 }

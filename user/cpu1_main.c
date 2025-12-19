@@ -111,6 +111,10 @@ void core1_main(void)
             }
             // 图像处理主函数
             imageProcess();                 // in camera.c
+            
+            // 打印边线检测结果（用于调试检验）
+            printBorderLineInfo();          // in camera.c
+            
             // 更新控制状态
             updState();                     // in control.c
             // 获取跟踪路径与预瞄点

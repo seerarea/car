@@ -71,7 +71,9 @@ typedef enum{
 
 // È«¾Ö±äÁ¿
 extern UPix THRES;                                                  // È«¾Ö´óãĞÖµ
-extern UPos INV_PLOT[MT9V03X_H][MT9V03X_W][2];                // ·´Í¶Ó°±ä»»´ò±í
+// extern UPos INV_PLOT[MT9V03X_H][MT9V03X_W][2];                // ÒÑÒÆ³ı£¬Ö±½ÓÊ¹ÓÃFlashÖĞµÄINV_PLOT_DATA
+extern const UPos INV_PLOT_DATA[MT9V03X_H][MT9V03X_W][2];          // ÄæÍ¸ÊÓ±ä»»±í£¨ÔÚFlashÖĞ£©
+#define INV_PLOT INV_PLOT_DATA  // ºê¶¨Òå£¬·½±ãÊ¹ÓÃ
 extern UPix outImg[MAXY][MAXX];                                     // Êä³öÍ¼Ïñ
 extern UPix binaryImg[MT9V03X_H][MT9V03X_W];                        // ¶şÖµ»¯Í¼Ïñ
 extern FPos trackPts[2][MAXX+MAXY];                                 // ×óÄ¿±êµãÓëÓÒÄ¿±êµã
@@ -100,7 +102,11 @@ void getTrackLineViaPointAndAngle(FPos angle,FPos x0,FPos y0);      // Í¨¹ı×ø±êÓ
 void getTrackMethod(void);                               // ¸ù¾İĞèÒªÑ¡ÔñºÏÊÊµÄ»ñÈ¡Ä¿±êÏßµÄ·½·¨
 uint8* genOutput(void);                                             // ²úÉú»æÖÆÁË×óÓÒ±ßÏß¹Ø¼üµãµÄÍ¼Ïñ£¬·µ»ØÍ¼Ïñ
 void genBinaryImage(void);                                          // Éú³É¶şÖµ»¯Í¼Ïñµ½binaryImg»º³åÇø£¨»ùÓÚÔ­Ê¼Í¼Ïñ£©
-void genBinaryImageIPT(void);                                       // Éú³ÉÄæÍ¸ÊÓ±ä»»ºóµÄ¶şÖµ»¯Í¼Ïñµ½outImg£¨ÓÃÓÚµ÷ÊÔÏÔÊ¾£©
+void genBinaryImageIPT(void);                                       // ½«¶şÖµ»¯Í¼Ïñ½øĞĞÄæÍ¸ÊÓ±ä»»µ½outImg£¨ÓÃÓÚµ÷ÊÔÏÔÊ¾£©
+void markBorderLinesOnBinary(void);                                 // ÔÚ¶şÖµ»¯Í¼ÏñÉÏ±ê¼Ç±ßÏßµã£¨ÓÃÓÚ¼ìÑé±ßÏß¼ì²â½á¹û£©
+void convertBorderPointsToIPT(void);                                // ½«±ßÏßµã´ÓÔ­Ê¼×ø±ê×ª»»µ½ÄæÍ¸ÊÓ±ä»»ºóµÄ×ø±ê²¢±ê¼Ç
+void convertTrackPointsToIPT(void);                                 // ½«ÖĞÏßµã±ê¼Çµ½ÄæÍ¸ÊÓ±ä»»ºóµÄÍ¼ÏñÉÏ£¨ÓÃÓÚÑéÖ¤ÖĞÏß£©
+void printBorderLineInfo(void);                                     // ´òÓ¡±ßÏß¼ì²â½á¹û£¨ÓÃÓÚ´®¿Úµ÷ÊÔ£©
 uint8 lGoesOut(void);                                               // ×ó±ßÏßÊÇ·ñÏò×ó²à³¬³öÆÁÄ»
 uint8 rGoesOut(void);                                               // ÓÒ±ßÏßÊÇ·ñÏòÓÒ²à³¬³öÆÁÄ»
 
