@@ -101,20 +101,19 @@ int core0_main(void){
     // 不再显示额外提示，直接开始显示图像
 #endif
 
-    // 主循环：显示逆透视变换和大津法都实现的二值化图像
+    // 主循环：显示二值化图像（不使用逆透视变换）
     while(TRUE)
     {
         // 检查摄像头是否有有效数据
         if(mt9v03x_finish_flag)
         {
-            // 生成逆透视变换后的二值化图像
-            // 使用 getPixel() 获取逆透视变换后的像素值，然后使用 THRES 阈值进行二值化
-            // THRES 由 getThres() 更新，getThres() 基于逆透视变换后的图像计算阈值
-            genBinaryImageIPT();
+            // 生成原始图像的二值化图像（不使用逆透视变换）
+            // 使用 getThresOrigin() 基于原始图像计算阈值，然后进行二值化
+            genBinaryImage();
             
-            // 显示逆透视变换后的二值化图像（使用灰度图显示函数，因为二值化图像是0和255的灰度图）
-            // outImg 的尺寸是 [MAXY][MAXX] = [120][188]
-            ips114_show_gray_image(0, 0, (uint8*)outImg, MAXX, MAXY, ips114_width_max, ips114_height_max, 0);
+            // 显示二值化图像（使用灰度图显示函数，因为二值化图像是0和255的灰度图）
+            // binaryImg 的尺寸是 [MT9V03X_H][MT9V03X_W] = [120][188]
+            ips114_show_gray_image(0, 0, (uint8*)binaryImg, MT9V03X_W, MT9V03X_H, ips114_width_max, ips114_height_max, 0);
             
             mt9v03x_finish_flag = 0;
         }

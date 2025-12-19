@@ -20,11 +20,11 @@ FAng genAngle=0;
 TrackState trackState=TrackLeft;
 UPos INV_PLOT[MT9V03X_H][MT9V03X_W][2];  // ÄæÍ¸ÊÓ±ä»»±í£¨´ı±ê¶¨£©
 
-#include "inv_perspective_data.h"
+// #include "inv_perspective_data.h"  // ×¢ÊÍµôÄæÍ¸ÊÓ±ä»»Ïà¹Ø´úÂë
 
 void initCamera(){
     // ³õÊ¼»¯ÄæÍ¸ÊÓ±ä»»±í£¨Ê¹ÓÃ±ê¶¨Êı¾İ£©
-    initInvPerspectiveTable(INV_PLOT);
+    // initInvPerspectiveTable(INV_PLOT);  // ×¢ÊÍµôÄæÍ¸ÊÓ±ä»»Ïà¹Ø´úÂë
     
     while(1){
         if(mt9v03x_init())
@@ -42,25 +42,41 @@ inline UPix getPixelOrigin(UPos x,UPos y){              // ´ÓÎ´ÄæÍ¸ÊÓ±ä»»Í¼ÉÏ£¬»
     if(y >= MT9V03X_H) y = MT9V03X_H - 1;
     return mt9v03x_image[y][x];
 }
-inline UPix getPixel(UPos x,UPos y){                    // ´ÓÄæÍ¸ÊÓ±ä»»Í¼ÉÏ£¬»ñÈ¡ºá×ø±êÎª x ,×İ×ø±êÎª y µã´¦µÄÍ¼Ïñ£¬¼´»ñÈ¡ y ĞĞµÚ x ¸öÎ»ÖÃÉÏµÄÏñËØÖµ
-    // Ìí¼Ó±ß½ç¼ì²é£¬·ÀÖ¹Êı×éÔ½½ç
-    if(x >= MAXX) x = MAXX - 1;
-    if(y >= MAXY) y = MAXY - 1;
-    UPos u=INV_PLOT[y][x][0],v=INV_PLOT[y][x][1];
-    // ¶ÔÄæÍ¸ÊÓ±ä»»ºóµÄ×ø±ê½øĞĞ±ß½ç¼ì²é
-    if(u >= MT9V03X_W) u = MT9V03X_W - 1;
-    if(v >= MT9V03X_H) v = MT9V03X_H - 1;
-    return getPixelOrigin(u,v);
+// ×¢ÊÍµôÄæÍ¸ÊÓ±ä»»Ïà¹ØµÄgetPixelº¯Êı£¬¸ÄÓÃgetPixelOrigin
+// inline UPix getPixel(UPos x,UPos y){                    // ´ÓÄæÍ¸ÊÓ±ä»»Í¼ÉÏ£¬»ñÈ¡ºá×ø±êÎª x ,×İ×ø±êÎª y µã´¦µÄÍ¼Ïñ£¬¼´»ñÈ¡ y ĞĞµÚ x ¸öÎ»ÖÃÉÏµÄÏñËØÖµ
+//     // Ìí¼Ó±ß½ç¼ì²é£¬·ÀÖ¹Êı×éÔ½½ç
+//     if(x >= MAXX) x = MAXX - 1;
+//     if(y >= MAXY) y = MAXY - 1;
+//     UPos u=INV_PLOT[y][x][0],v=INV_PLOT[y][x][1];
+//     // ¶ÔÄæÍ¸ÊÓ±ä»»ºóµÄ×ø±ê½øĞĞ±ß½ç¼ì²é
+//     if(u >= MT9V03X_W) u = MT9V03X_W - 1;
+//     if(v >= MT9V03X_H) v = MT9V03X_H - 1;
+//     return getPixelOrigin(u,v);
+// }
+// ÁÙÊ±¶¨Òå£ºÊ¹ÓÃÔ­Ê¼Í¼Ïñ£¬Ö±½ÓÓ³Éä×ø±ê£¨ÓÃÓÚ±ßÏß¼ì²â£©
+inline UPix getPixel(UPos x,UPos y){
+    // Ö±½ÓÊ¹ÓÃÔ­Ê¼Í¼Ïñ£¬½«MAXX/MAXYÓ³Éäµ½MT9V03X_W/MT9V03X_H
+    UPos u = (x * MT9V03X_W) / MAXX;
+    UPos v = (y * MT9V03X_H) / MAXY;
+    return getPixelOrigin(u, v);
 }
 inline UPix getPixelWithCheck(UPos x,UPos y){           // ´ø±ß½ç¼ì²éµÄ getPixel
     if(x>250) x=0; else if(x>=MAXX) x=MAXX-1;
     if(y>250) y=0; else if(y>=MAXY) y=MAXY-1;
-    UPos u=INV_PLOT[y][x][0],v=INV_PLOT[y][x][1];
-    return getPixelOrigin(u,v);
+    // UPos u=INV_PLOT[y][x][0],v=INV_PLOT[y][x][1];  // ×¢ÊÍµôÄæÍ¸ÊÓ±ä»»
+    // return getPixelOrigin(u,v);
+    // Ö±½ÓÊ¹ÓÃÔ­Ê¼Í¼Ïñ£¬½«MAXX/MAXYÓ³Éäµ½MT9V03X_W/MT9V03X_H
+    UPos u = (x * MT9V03X_W) / MAXX;
+    UPos v = (y * MT9V03X_H) / MAXY;
+    return getPixelOrigin(u, v);
 }
 inline uint8 pointIsValid(SPos x,SPos y){
     if(x>=MAXX||x<0||y>=MAXY||y<0) return FALSE;     // ±¾Éí³¬·¶Î§£¬Ö±½Ó·µ»Ø¼Ù
-    if(INV_PLOT[y][x][0]<MAXX-1&&INV_PLOT[y][x][0]>0&&INV_PLOT[y][x][1]<MAXY-1&&INV_PLOT[y][x][1]>0) return TRUE;
+    // if(INV_PLOT[y][x][0]<MAXX-1&&INV_PLOT[y][x][0]>0&&INV_PLOT[y][x][1]<MAXY-1&&INV_PLOT[y][x][1]>0) return TRUE;  // ×¢ÊÍµôÄæÍ¸ÊÓ±ä»»¼ì²é
+    // Ö±½Ó¼ì²éÓ³ÉäºóµÄ×ø±êÊÇ·ñÔÚÔ­Ê¼Í¼Ïñ·¶Î§ÄÚ
+    UPos u = (x * MT9V03X_W) / MAXX;
+    UPos v = (y * MT9V03X_H) / MAXY;
+    if(u < MT9V03X_W && u > 0 && v < MT9V03X_H && v > 0) return TRUE;
     return FALSE;
 }
 inline uint8 rectIsValid(SPos cx,SPos cy,SPos kernel){
@@ -69,16 +85,23 @@ inline uint8 rectIsValid(SPos cx,SPos cy,SPos kernel){
 UPix getThres(){
     UDPos HistoGram[256]={0};                           // »Ò¶È·Ö²¼Ö±·½Í¼
     
-    // 1. Í³¼ÆÍ¼Ïñ»Ò¶ÈÖ±·½Í¼£¨Ê¹ÓÃÄæÍ¸ÊÓ±ä»»ºóµÄÍ¼Ïñ£©
-    for(UPos y=0; y<MAXY; y++){
-        for(UPos x=0; x<MAXX; x++){
-            HistoGram[getPixel(x, y)]++;
+    // 1. Í³¼ÆÍ¼Ïñ»Ò¶ÈÖ±·½Í¼£¨Ê¹ÓÃÔ­Ê¼Í¼Ïñ£¬²»Ê¹ÓÃÄæÍ¸ÊÓ±ä»»£©
+    // for(UPos y=0; y<MAXY; y++){
+    //     for(UPos x=0; x<MAXX; x++){
+    //         HistoGram[getPixel(x, y)]++;
+    //     }
+    // }
+    // ¸ÄÓÃÔ­Ê¼Í¼Ïñ¼ÆËããĞÖµ
+    extern uint8 mt9v03x_image[MT9V03X_H][MT9V03X_W];
+    for(UPos y=0; y<MT9V03X_H; y++){
+        for(UPos x=0; x<MT9V03X_W; x++){
+            HistoGram[mt9v03x_image[y][x]]++;
         }
     }
     
     // 2. Ê¹ÓÃ´ó½ò·¨£¨Otsu's Method£©¼ÆËã×îÓÅãĞÖµ
     // Ê¹ÓÃÇ°×ººÍÓÅ»¯£º¿ìËÙ¼ÆËãN?¡¢N?ºÍ»Ò¶ÈºÍ
-    uint32 total = MAXY * MAXX;  // ×ÜÏñËØÊı M¡ÁN
+    uint32 total = MT9V03X_H * MT9V03X_W;  // ×ÜÏñËØÊı M¡ÁN£¨Ê¹ÓÃÔ­Ê¼Í¼Ïñ³ß´ç£©
     uint32 N1_prefix[256] = {0}; // Ç°×ººÍ£ºN?[T] = ÏñËØ»Ò¶È <= T µÄÏñËØ¸öÊı£¨±³¾°£©
     uint32 sum1_prefix[256] = {0}; // Ç°×ººÍ£º±³¾°ÏñËØ»Ò¶ÈºÍ£¨ÓÃÓÚ¼ÆËã¦Ì?£©
     
@@ -246,22 +269,126 @@ UPix getThresOrigin(){
 }
 
 inline UPix updateThres(){return THRES=getThres();}
-// ÒÔÏÂ±äÁ¿±£ÁôÓÃÓÚ½«À´ÊµÏÖÃÔ¹¬·¨Ñ²Ïß
-// static const SPos dirFront[4][2]={{0,-1},{1,0},{0,1},{-1,0}};           // {x,y}
-// static const SPos dirFrontLeft[4][2]={{-1,-1},{1,-1},{1,1},{-1,1}};     // {x,y}
-// static const SPos dirFrontRight[4][2]={{1,-1},{1,1},{-1,1},{-1,-1}};    // {x,y}
+// ·½ÏòÊı×é£ºÓÃÓÚÃÔ¹¬·¨Ñ²Ïß
+// ·½Ïò¶¨Òå£º0=ÉÏ(0,-1), 1=ÓÒ(1,0), 2=ÏÂ(0,1), 3=×ó(-1,0)
+static const SPos dirFront[4][2]={{0,-1},{1,0},{0,1},{-1,0}};           // {x,y} Ç°½ø·½Ïò
+static const SPos dirFrontLeft[4][2]={{-1,-1},{1,-1},{1,1},{-1,1}};     // {x,y} ×óÇ°·½
+static const SPos dirFrontRight[4][2]={{1,-1},{1,1},{-1,1},{-1,-1}};    // {x,y} ÓÒÇ°·½
 #define clip(x,minn,maxn) ((x)<(minn)?(minn):((x)>(maxn)?(maxn):(x)))
+
+// ¼ÆËã¾Ö²¿¶şÖµ»¯ãĞÖµ£¨»ùÓÚÔ­Ê¼Í¼Ïñ£©
+// ÔÚµã(u,v)ÖÜÎ§HALF_KERNEL¡ÁHALF_KERNELÇøÓòÄÚ¼ÆËããĞÖµ£¨Ö±½ÓÔÚÔ­Ê¼Í¼Ïñ×ø±êÉÏ£©
+static UPix getLocalThreshold(UPos u, UPos v) {
+    // ±ß½ç¼ì²é
+    if(u >= MT9V03X_W || v >= MT9V03X_H) return THRES;
+    
+    // ¼ÆËã¾Ö²¿ÇøÓòµÄ»Ò¶ÈÖ±·½Í¼
+    UDPos localHisto[256] = {0};
+    int count = 0;
+    
+    for(int dy = -HALF_KERNEL; dy <= HALF_KERNEL; dy++) {
+        for(int dx = -HALF_KERNEL; dx <= HALF_KERNEL; dx++) {
+            int nx = (int)u + dx;
+            int ny = (int)v + dy;
+            
+            if(nx >= 0 && nx < MT9V03X_W && ny >= 0 && ny < MT9V03X_H) {
+                UPix pixel = getPixelOrigin((UPos)nx, (UPos)ny);
+                localHisto[pixel]++;
+                count++;
+            }
+        }
+    }
+    
+    if(count == 0) return THRES;
+    
+    // Ê¹ÓÃ´ó½ò·¨¼ÆËã¾Ö²¿ãĞÖµ£¨¼ò»¯°æ£ºÊ¹ÓÃ¾ùÖµ£©
+    uint32 sum = 0;
+    for(int i = 0; i < 256; i++) {
+        sum += i * localHisto[i];
+    }
+    UPix mean = (UPix)(sum / count);
+    
+    // Ê¹ÓÃ¾ùÖµ¼õÈ¥CLIP_VALUE×÷Îª¾Ö²¿ãĞÖµ
+    UPix localThres = (mean > CLIP_VALUE) ? (mean - CLIP_VALUE) : 0;
+    
+    return localThres;
+}
+
+// ¼ì²éÇøÓòÊÇ·ñÓĞĞ§£¨ÓÃÓÚÑ²Ïß±ß½ç¼ì²é£¬ÔÚÔ­Ê¼Í¼Ïñ×ø±êÉÏ£©
+static uint8 regionIsValid(UPos u, UPos v, SPos kernel) {
+    // ¼ì²éÇøÓòÊÇ·ñÔÚÍ¼Ïñ·¶Î§ÄÚ
+    if(u < kernel || u >= MT9V03X_W - kernel) return FALSE;
+    if(v < kernel || v >= MT9V03X_H - kernel) return FALSE;
+    return TRUE;
+}
+
 void findBorderLineL(UPos x,UPos y){ // Ñ°×ó±ß
     #define setNewPoint borderLPts[0][lptsN]=x;borderLPts[1][lptsN]=y;lptsN++
     #define UDir uint8
-    UDir turn=0; lptsN=0;  setNewPoint;
-    (void)turn;  // ÒÖÖÆÎ´Ê¹ÓÃ±äÁ¿¾¯¸æ£¬±£ÁôÓÃÓÚ½«À´ÊµÏÖ
-    while(lptsN<MAXX+MAXY&&turn<4&&pointIsValid(x+3,y)&&pointIsValid(x-3,y-3)){
+    UDir nxt=0;  // ³õÊ¼·½Ïò£ºÏòÉÏ(0,-1)
+    UDir turn=0; 
+    lptsN=0;  
+    setNewPoint;
+    
+    while(lptsN<MAXX+MAXY && turn<4 && regionIsValid(x,y,2)){
         // »ñµÃ¾Ö²¿¶şÖµ»¯ãĞÖµ
-        // <´úÂëÍÚ¿Õ×Ô¼º²¹>
+        UPix localThreshold = getLocalThreshold(x, y);
+        
+        // »ñÈ¡µ±Ç°·½ÏòµÄÇ°·½ºÍ×óÇ°·½ÏñËØ×ø±ê£¨ÔÚÔ­Ê¼Í¼ÏñÖĞ£©
+        if(!pointIsValid(x, y)) break;
+        // UPos u = INV_PLOT[y][x][0];  // ×¢ÊÍµôÄæÍ¸ÊÓ±ä»»
+        // UPos v = INV_PLOT[y][x][1];
+        // Ö±½ÓÓ³Éä×ø±ê
+        UPos u = (x * MT9V03X_W) / MAXX;
+        UPos v = (y * MT9V03X_H) / MAXY;
+        
+        // ¼ÆËãÇ°·½×ø±ê
+        SPos frontX = (SPos)u + dirFront[nxt][0];
+        SPos frontY = (SPos)v + dirFront[nxt][1];
+        // ¼ÆËã×óÇ°·½×ø±ê
+        SPos frontLeftX = (SPos)u + dirFrontLeft[nxt][0];
+        SPos frontLeftY = (SPos)v + dirFrontLeft[nxt][1];
+        
+        // »ñÈ¡ÏñËØÖµ£¨Ê¹ÓÃÔ­Ê¼Í¼Ïñ£©
+        UPix pixelFront = 255;  // Ä¬ÈÏ°×É«
+        UPix pixelFrontLeft = 255;  // Ä¬ÈÏ°×É«
+        
+        if(frontX >= 0 && frontX < MT9V03X_W && frontY >= 0 && frontY < MT9V03X_H) {
+            pixelFront = getPixelOrigin((UPos)frontX, (UPos)frontY);
+        }
+        if(frontLeftX >= 0 && frontLeftX < MT9V03X_W && frontLeftY >= 0 && frontLeftY < MT9V03X_H) {
+            pixelFrontLeft = getPixelOrigin((UPos)frontLeftX, (UPos)frontLeftY);
+        }
+        
         // ÃÔ¹¬·¨Ñ²Ïß
-        // <´úÂëÍÚ¿Õ×Ô¼º²¹>
-        break; // ·ÀÖ¹ÎŞÏŞÑ­»·
+        if(pixelFront < localThreshold){  // Ç°ÃæÊÇºÚµÄ£¬Ô­µØÓÒ×ª
+            nxt = (nxt + 1) % 4;
+            turn++;
+        } else if(pixelFrontLeft < localThreshold){  // Ç°Ãæ°×£¬µ«×óÇ°·½ºÚ£¬·öÇ½Ö±×ß
+            // ÔÚÄæÍ¸ÊÓ±ä»»ºóµÄÍ¼ÏñÉÏ°´·½ÏòÒÆ¶¯
+            SPos newX = (SPos)x + dirFront[nxt][0];
+            SPos newY = (SPos)y + dirFront[nxt][1];
+            if(pointIsValid(newX, newY)) {
+                x = (UPos)newX;
+                y = (UPos)newY;
+                setNewPoint;
+                turn = 0;
+            } else {
+                break;
+            }
+        } else {  // Ç°Ãæ°×£¬×óÇ°·½°×£¬¹Õ¹ıÈ¥¿´¿´£¨Ìøµ½×óÇ°·½²¢×ó×ª£©
+            SPos newX = (SPos)x + dirFrontLeft[nxt][0];
+            SPos newY = (SPos)y + dirFrontLeft[nxt][1];
+            if(pointIsValid(newX, newY)) {
+                x = (UPos)newX;
+                y = (UPos)newY;
+                nxt = (nxt + 3) % 4;  // ×ó×ª
+                setNewPoint;
+                turn = 0;
+            } else {
+                break;
+            }
+        }
     }
     #undef UDir
     #undef setNewPoint
@@ -269,14 +396,69 @@ void findBorderLineL(UPos x,UPos y){ // Ñ°×ó±ß
 void findBorderLineR(UPos x,UPos y){ // Ñ°ÓÒ±ß
     #define setNewPoint borderRPts[0][rptsN]=x;borderRPts[1][rptsN]=y;rptsN++
     #define UDir uint8
-    UDir turn=0; rptsN=0;  setNewPoint;
-    (void)turn;  // ÒÖÖÆÎ´Ê¹ÓÃ±äÁ¿¾¯¸æ£¬±£ÁôÓÃÓÚ½«À´ÊµÏÖ
-    while(rptsN<MAXX+MAXY&&turn<4&&pointIsValid(x+3,y)&&pointIsValid(x-3,y-3)){
+    UDir nxt=0;  // ³õÊ¼·½Ïò£ºÏòÉÏ(0,-1)
+    UDir turn=0; 
+    rptsN=0;  
+    setNewPoint;
+    
+    while(rptsN<MAXX+MAXY && turn<4 && regionIsValid(x,y,2)){
         // »ñµÃ¾Ö²¿¶şÖµ»¯ãĞÖµ
-        // <´úÂëÍÚ¿Õ×Ô¼º²¹>
-        // ÃÔ¹¬·¨Ñ²Ïß
-        // <´úÂëÍÚ¿Õ×Ô¼º²¹>
-        break; // ·ÀÖ¹ÎŞÏŞÑ­»·
+        UPix localThreshold = getLocalThreshold(x, y);
+        
+        // »ñÈ¡µ±Ç°·½ÏòµÄÇ°·½ºÍÓÒÇ°·½ÏñËØ×ø±ê£¨ÔÚÔ­Ê¼Í¼ÏñÖĞ£©
+        if(!pointIsValid(x, y)) break;
+        // UPos u = INV_PLOT[y][x][0];  // ×¢ÊÍµôÄæÍ¸ÊÓ±ä»»
+        // UPos v = INV_PLOT[y][x][1];
+        // Ö±½ÓÓ³Éä×ø±ê
+        UPos u = (x * MT9V03X_W) / MAXX;
+        UPos v = (y * MT9V03X_H) / MAXY;
+        
+        // ¼ÆËãÇ°·½×ø±ê
+        SPos frontX = (SPos)u + dirFront[nxt][0];
+        SPos frontY = (SPos)v + dirFront[nxt][1];
+        // ¼ÆËãÓÒÇ°·½×ø±ê£¨ÓÒ±ßÏßÊ¹ÓÃÓÒÇ°·½£©
+        SPos frontRightX = (SPos)u + dirFrontRight[nxt][0];
+        SPos frontRightY = (SPos)v + dirFrontRight[nxt][1];
+        
+        // »ñÈ¡ÏñËØÖµ£¨Ê¹ÓÃÔ­Ê¼Í¼Ïñ£©
+        UPix pixelFront = 255;  // Ä¬ÈÏ°×É«
+        UPix pixelFrontRight = 255;  // Ä¬ÈÏ°×É«
+        
+        if(frontX >= 0 && frontX < MT9V03X_W && frontY >= 0 && frontY < MT9V03X_H) {
+            pixelFront = getPixelOrigin((UPos)frontX, (UPos)frontY);
+        }
+        if(frontRightX >= 0 && frontRightX < MT9V03X_W && frontRightY >= 0 && frontRightY < MT9V03X_H) {
+            pixelFrontRight = getPixelOrigin((UPos)frontRightX, (UPos)frontRightY);
+        }
+        
+        // ÃÔ¹¬·¨Ñ²Ïß£¨ÓÒ±ßÏß¶Ô³Æ´¦Àí£º×ó±ßÏßÓÒ×ª£¬ÓÒ±ßÏß×ó×ª£©
+        if(pixelFront < localThreshold){  // Ç°ÃæÊÇºÚµÄ£¬Ô­µØ×ó×ª£¨Óë×ó±ßÏßÏà·´£©
+            nxt = (nxt + 3) % 4;  // ×ó×ª
+            turn++;
+        } else if(pixelFrontRight < localThreshold){  // Ç°Ãæ°×£¬µ«ÓÒÇ°·½ºÚ£¬·öÇ½Ö±×ß
+            SPos newX = (SPos)x + dirFront[nxt][0];
+            SPos newY = (SPos)y + dirFront[nxt][1];
+            if(pointIsValid(newX, newY)) {
+                x = (UPos)newX;
+                y = (UPos)newY;
+                setNewPoint;
+                turn = 0;
+            } else {
+                break;
+            }
+        } else {  // Ç°Ãæ°×£¬ÓÒÇ°·½°×£¬¹Õ¹ıÈ¥¿´¿´£¨Ìøµ½ÓÒÇ°·½²¢ÓÒ×ª£©
+            SPos newX = (SPos)x + dirFrontRight[nxt][0];
+            SPos newY = (SPos)y + dirFrontRight[nxt][1];
+            if(pointIsValid(newX, newY)) {
+                x = (UPos)newX;
+                y = (UPos)newY;
+                nxt = (nxt + 1) % 4;  // ÓÒ×ª£¨Óë×ó±ßÏßÏà·´£©
+                setNewPoint;
+                turn = 0;
+            } else {
+                break;
+            }
+        }
     }
     #undef UDir
     #undef setNewPoint
@@ -310,8 +492,13 @@ void imageProcess(){
     for(;xl>0;xl--)         if(getPixel(xl,y0)<=THRES) break;
     for(;xr<MAXX-1;xr++)    if(getPixel(xr,y0)<=THRES) break;
     lostStatus=0;
-    if(INV_PLOT[y0][xl][0]<LOSS_THRES) lostStatus|=1;
-    if(INV_PLOT[y0][xr][0]>MAXX-1-LOSS_THRES) lostStatus|=2;
+    // if(INV_PLOT[y0][xl][0]<LOSS_THRES) lostStatus|=1;  // ×¢ÊÍµôÄæÍ¸ÊÓ±ä»»Ïà¹Ø¼ì²é
+    // if(INV_PLOT[y0][xr][0]>MAXX-1-LOSS_THRES) lostStatus|=2;
+    // Ö±½ÓÊ¹ÓÃÔ­Ê¼Í¼Ïñ×ø±ê¼ì²é
+    UPos uxl = (xl * MT9V03X_W) / MAXX;
+    UPos uxr = (xr * MT9V03X_W) / MAXX;
+    if(uxl < LOSS_THRES) lostStatus|=1;
+    if(uxr > MT9V03X_W - 1 - LOSS_THRES) lostStatus|=2;
     if(lostStatus!=3&&curState==GoCrossMid){
         curState=GoCrossAfter;
     }
@@ -346,7 +533,10 @@ void imageProcess(){
         xl=xMid-BEGIN_X; xr=xMid+BEGIN_X;
         for(;xl>0;xl--)     if(getPixel(xl,y0)<=THRES) break;
         for(;xr<MAXX-1;xr++)if(getPixel(xr,y0)<=THRES) break;
-        if(((INV_PLOT[y0][xl][0]<LOSS_THRES&&INV_PLOT[y0][xr][0]>MAXX-1-LOSS_THRES) || ((xr-xl)>48 && (genAngle<2*PI/5 || genAngle>3*PI/5)) ) && curState==GoCross){
+        // if(((INV_PLOT[y0][xl][0]<LOSS_THRES&&INV_PLOT[y0][xr][0]>MAXX-1-LOSS_THRES) || ((xr-xl)>48 && (genAngle<2*PI/5 || genAngle>3*PI/5)) ) && curState==GoCross){  // ×¢ÊÍµôÄæÍ¸ÊÓ±ä»»Ïà¹Ø¼ì²é
+        UPos uxl_far = (xl * MT9V03X_W) / MAXX;
+        UPos uxr_far = (xr * MT9V03X_W) / MAXX;
+        if(((uxl_far<LOSS_THRES&&uxr_far>MT9V03X_W-1-LOSS_THRES) || ((xr-xl)>48 && (genAngle<2*PI/5 || genAngle>3*PI/5)) ) && curState==GoCross){
             xl=0;xr=MAXX; lptsN=rptsN=tptsN=0;
             rstInflectPoint(FALSE,FALSE,FALSE,0);
             rstInflectPoint(FALSE,FALSE,FALSE,1);
@@ -466,13 +656,17 @@ uint8* genOutput(){ // µ÷ÊÔµÄÊ±ºò£¬¿ÉÒÔÓÃËüÉú³ÉÒ»·ù±ê¼Ç×óÓÒµãµÄÍ¼Ïñ
 }
 uint8 lGoesOut(){   // ÅĞ¶Ï×ó²àÏß×ß×Å×ß×Å¾Í³ö½çÁË
     if((lostStatus&1)!=0) return TRUE;
-    if(INV_PLOT[(int)borderLPts[1][lptsN-1]][(int)borderLPts[0][lptsN-1]][0]<3) return TRUE;
+    // if(INV_PLOT[(int)borderLPts[1][lptsN-1]][(int)borderLPts[0][lptsN-1]][0]<3) return TRUE;  // ×¢ÊÍµôÄæÍ¸ÊÓ±ä»»Ïà¹Ø¼ì²é
+    UPos u = ((int)borderLPts[0][lptsN-1] * MT9V03X_W) / MAXX;
+    if(u < 3) return TRUE;
     if(borderLPts[0][lptsN-1]<=1.0*MAXX/4) return TRUE;
     return FALSE;
 }
 uint8 rGoesOut(){   // Í¬Àí
     if((lostStatus&2)!=0) return TRUE;
-    if(INV_PLOT[(int)borderRPts[1][rptsN-1]][(int)borderRPts[0][rptsN-1]][0]>MAXX-1-3) return TRUE;
+    // if(INV_PLOT[(int)borderRPts[1][rptsN-1]][(int)borderRPts[0][rptsN-1]][0]>MAXX-1-3) return TRUE;  // ×¢ÊÍµôÄæÍ¸ÊÓ±ä»»Ïà¹Ø¼ì²é
+    UPos u = ((int)borderRPts[0][rptsN-1] * MT9V03X_W) / MAXX;
+    if(u > MT9V03X_W - 1 - 3) return TRUE;
     if(borderRPts[0][rptsN-1]>=3.0*MAXX/4) return TRUE;
     return FALSE;
 }
