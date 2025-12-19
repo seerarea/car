@@ -1,0 +1,929 @@
+/*
+ * camera.c
+ *
+ *  Created on: 2024年11月5日
+ *      Author: peril
+ */
+// X in range 188
+// Y in range 120
+#include "camera.h"
+#include "status.h"
+uint8 cameraProcessFlag=FALSE;
+FPos tmp1[MAXX+MAXY],tmp2[MAXX+MAXY];
+UPix THRES=0;                                           // 小于等于记为0，大于记为1
+FPos borderLPts[2][MAXX+MAXY],borderRPts[2][MAXX+MAXY];
+FPos trackPts[2][MAXX+MAXY];
+FAng borderLAng[MAXX+MAXY],borderRAng[MAXX+MAXY];
+UDPos lptsN,rptsN,tptsN;
+IFX_ALIGN(4) UPix outImg[MAXY][MAXX];
+FAng genAngle=PI/2;
+TrackState trackState=TrackLeft;
+void initCamera(){
+    while(1){
+        if(mt9v03x_init())
+            gpio_toggle_level(LED1);                                            // 翻转 LED 引脚输出电平 控制 LED 亮灭 初始化出错这个灯会闪的很慢
+        else break;
+        system_delay_ms(100);                                                  // 闪灯表示异常
+    }
+    while(!mt9v03x_finish_flag);                        // 等待读取到图像
+    THRES=getThres();
+    gpio_set_level(LED1,0);                             // 关闭LED1提示摄像头初始化完成
+}
+inline UPix getPixelOrigin(UPos x,UPos y){              // 从未逆透视变换图上，获取横坐标为 x ,纵坐标为 y 点处的图像，即获取 y 行第 x 个位置上的像素值
+    return mt9v03x_image[y][x];
+}
+inline UPix getPixel(UPos x,UPos y){                    // 从逆透视变换图上，获取横坐标为 x ,纵坐标为 y 点处的图像，即获取 y 行第 x 个位置上的像素值
+    UPos u=INV_PLOT[y][x][0],v=INV_PLOT[y][x][1];
+    return getPixelOrigin(u,v);
+}
+inline UPix getPixelWithCheck(UPos x,UPos y){           // 带边界检查的 getPixel
+    if(x>250) x=0; else if(x>=MAXX) x=MAXX-1;
+    if(y>250) y=0; else if(y>=MAXY) y=MAXY-1;
+    UPos u=INV_PLOT[y][x][0],v=INV_PLOT[y][x][1];
+    return getPixelOrigin(u,v);
+}
+inline uint8 pointIsValid(SPos x,SPos y){
+    if(x>=MAXX||x<0||y>=MAXY||y<0) return FALSE;     // 本身超范围，直接返回假
+    if(INV_PLOT[y][x][0]<MAXX-1&&INV_PLOT[y][x][0]>0&&INV_PLOT[y][x][1]<MAXY-1&&INV_PLOT[y][x][1]>0) return TRUE;
+    return FALSE;
+}
+inline uint8 rectIsValid(SPos cx,SPos cy,SPos kernel){
+    return pointIsValid(cx-kernel,cy-kernel)&&pointIsValid(cx+kernel,cy+kernel);
+}
+UPix getThres(){
+    UDPos HistoGram[256]={0};                           // 灰度分布直方图
+    // 1. 统计图像灰度直方图
+    for(UPos y=0; y<MAXY; y++){
+        for(UPos x=0; x<MAXX; x++){
+            HistoGram[getPixel(x, y)]++;
+        }
+    }
+    
+    // 2. 使用大津法（Otsu's Method）计算最优阈值
+    uint32 total = MAXY * MAXX;  // 总像素数
+    double sum = 0;              // 总灰度值
+    double sumB = 0;             // 背景像素灰度和
+    double wB = 0;               // 背景像素比例
+    double wF = 0;               // 前景像素比例
+    double varMax = 0;           // 最大类间方差
+    double varBetween = 0;       // 当前类间方差
+    UPix thres = 0;              // 最优阈值
+    
+    // 计算总灰度和
+    for(int i=0; i<256; i++){
+        sum += i * HistoGram[i];
+    }
+    
+    // 遍历所有可能的阈值（0-255）
+    for(int i=0; i<256; i++){
+        wB += HistoGram[i];  // 累加背景像素数
+        if(wB == 0) continue;  // 避免除零错误
+        
+        wF = total - wB;  // 前景像素数
+        if(wF == 0) break;  // 前景像素为零，退出循环
+        
+        sumB += (double)i * HistoGram[i];  // 累加背景像素灰度和
+        
+        // 计算类均值
+        double mB = sumB / wB;  // 背景平均灰度
+        double mF = (sum - sumB) / wF;  // 前景平均灰度
+        
+        // 计算类间方差：σ? = ω?ω?(m?-m?)?
+        varBetween = (double)wB * wF * (mB - mF) * (mB - mF);
+        
+        // 更新最大类间方差和对应的阈值
+        if(varBetween > varMax){
+            varMax = varBetween;
+            thres = i;
+        }
+    }
+    
+    return thres;
+}
+inline UPix updateThres(){return THRES=getThres();}
+static const SPos dirFront[4][2]={{0,-1},{1,0},{0,1},{-1,0}};           // {x,y}
+static const SPos dirFrontLeft[4][2]={{-1,-1},{1,-1},{1,1},{-1,1}};     // {x,y}
+static const SPos dirFrontRight[4][2]={{1,-1},{1,1},{-1,1},{-1,-1}};    // {x,y}
+#define clip(x,minn,maxn) ((x)<(minn)?(minn):((x)>(maxn)?(maxn):(x)))
+void findBorderLineL(UPos x,UPos y){ // 寻左边
+    #define setNewPoint borderLPts[0][lptsN]=x;borderLPts[1][lptsN]=y;lptsN++
+    #define UDir uint8
+    UDir nxt=0,turn=0; lptsN=0;  setNewPoint;
+    #define MAXN (MAXX+MAXY)
+    while(lptsN<MAXN&&turn<4&&rectIsValid(x,y,2)){
+        // 获得局部二值化阈值
+        UPix localThres = THRES;
+        // 局部区域阈值计算 - 在当前点周围HALF_KERNEL范围内计算阈值
+        if(rectIsValid(x, y, HALF_KERNEL)){
+            _PixelIntergral sum = 0;
+            _PixelSumInSquare cnt = 0;
+            // 统计局部区域的像素平均值
+            for(SPos dy = -HALF_KERNEL; dy <= HALF_KERNEL; dy++){
+                for(SPos dx = -HALF_KERNEL; dx <= HALF_KERNEL; dx++){
+                    if(pointIsValid(x + dx, y + dy)){
+                        sum += getPixel(x + dx, y + dy);
+                        cnt++;
+                    }
+                }
+            }
+            // 计算局部均值
+            if(cnt > 0) {
+                UPix avg = (UPix)(sum / cnt);
+                // 计算局部区域灰度标准差
+                _PixelIntergral sqSum = 0;
+                for(SPos dy = -HALF_KERNEL; dy <= HALF_KERNEL; dy++){
+                    for(SPos dx = -HALF_KERNEL; dx <= HALF_KERNEL; dx++){
+                        if(pointIsValid(x + dx, y + dy)){
+                            UPix pixel = getPixel(x + dx, y + dy);
+                            sqSum += (pixel - avg) * (pixel - avg);
+                        }
+                    }
+                }
+                // 计算标准差（使用近似计算避免浮点运算）
+                UPix stdDevSq = (UPix)(sqSum / cnt);
+                UPix stdDev = 0;
+                // 平方根近似计算
+                while((stdDev + 1) * (stdDev + 1) <= stdDevSq) stdDev++;
+                
+                // 动态调整阈值：均值 + 基础偏移 + 标准差的一部分
+                // 光照变化大时，标准差大，阈值偏移也会增大，提高适应性
+                localThres = avg + CLIP_VALUE + (stdDev >> 2); // 标准差的1/4作为动态调整因子
+            }
+        }
+        
+        // 迷宫法巡线
+        // 检查前方像素
+        SPos frontX = x + dirFront[nxt][0];
+        SPos frontY = y + dirFront[nxt][1];
+        UPix pixelFront = pointIsValid(frontX, frontY) ? getPixel(frontX, frontY) : 255;
+        
+        // 检查左前方像素
+        SPos frontLeftX = x + dirFrontLeft[nxt][0];
+        SPos frontLeftY = y + dirFrontLeft[nxt][1];
+        UPix pixelFrontLeft = pointIsValid(frontLeftX, frontLeftY) ? getPixel(frontLeftX, frontLeftY) : 255;
+        
+        if(pixelFront <= localThres){ 	 	 // 前面是黑的
+            nxt = (nxt + 1) % 4; // 右转
+            turn++;
+        } else if(pixelFrontLeft <= localThres){ 	 // 前面白，但左前方黑，扶墙直走
+            x = frontX;
+            y = frontY;
+            setNewPoint;
+            turn = 0;
+        } else{ 	 	 	 	 	 // 前面白，左前方白，拐过去看看
+            x = frontLeftX;
+            y = frontLeftY;
+            nxt = (nxt + 3) % 4; // 左转
+            setNewPoint;
+            turn = 0;
+        }
+    }
+    #undef UDir
+    #undef setNewPoint
+    #undef MAXN
+}
+void findBorderLineR(UPos x,UPos y){ // 寻右边
+    #define setNewPoint borderRPts[0][rptsN]=x;borderRPts[1][rptsN]=y;rptsN++
+    #define UDir uint8
+    UDir nxt=0,turn=0; rptsN=0;  setNewPoint;
+    #define MAXN (MAXX+MAXY)
+    while(rptsN<MAXN&&turn<4&&rectIsValid(x,y,2)){
+        // 获得局部二值化阈值
+        UPix localThres = THRES;
+        // 局部区域阈值计算 - 在当前点周围HALF_KERNEL范围内计算阈值
+        if(rectIsValid(x, y, HALF_KERNEL)){
+            _PixelIntergral sum = 0;
+            _PixelSumInSquare cnt = 0;
+            // 统计局部区域的像素平均值
+            for(SPos dy = -HALF_KERNEL; dy <= HALF_KERNEL; dy++){
+                for(SPos dx = -HALF_KERNEL; dx <= HALF_KERNEL; dx++){
+                    if(pointIsValid(x + dx, y + dy)){
+                        sum += getPixel(x + dx, y + dy);
+                        cnt++;
+                    }
+                }
+            }
+            // 计算局部均值
+            if(cnt > 0) {
+                UPix avg = (UPix)(sum / cnt);
+                // 计算局部区域灰度标准差
+                _PixelIntergral sqSum = 0;
+                for(SPos dy = -HALF_KERNEL; dy <= HALF_KERNEL; dy++){
+                    for(SPos dx = -HALF_KERNEL; dx <= HALF_KERNEL; dx++){
+                        if(pointIsValid(x + dx, y + dy)){
+                            UPix pixel = getPixel(x + dx, y + dy);
+                            sqSum += (pixel - avg) * (pixel - avg);
+                        }
+                    }
+                }
+                // 计算标准差（使用近似计算避免浮点运算）
+                UPix stdDevSq = (UPix)(sqSum / cnt);
+                UPix stdDev = 0;
+                // 平方根近似计算
+                while((stdDev + 1) * (stdDev + 1) <= stdDevSq) stdDev++;
+                
+                // 动态调整阈值：均值 + 基础偏移 + 标准差的一部分
+                // 光照变化大时，标准差大，阈值偏移也会增大，提高适应性
+                localThres = avg + CLIP_VALUE + (stdDev >> 2); // 标准差的1/4作为动态调整因子
+            }
+        }
+        
+        // 迷宫法巡线 - 右边线版本
+        // 检查前方像素
+        SPos frontX = x + dirFront[nxt][0];
+        SPos frontY = y + dirFront[nxt][1];
+        UPix pixelFront = pointIsValid(frontX, frontY) ? getPixel(frontX, frontY) : 255;
+        
+        // 检查右前方像素
+        SPos frontRightX = x + dirFrontRight[nxt][0];
+        SPos frontRightY = y + dirFrontRight[nxt][1];
+        UPix pixelFrontRight = pointIsValid(frontRightX, frontRightY) ? getPixel(frontRightX, frontRightY) : 255;
+        
+        if(pixelFront <= localThres){ 	 	 // 前面是黑的
+            nxt = (nxt + 3) % 4; // 左转
+            turn++;
+        } else if(pixelFrontRight <= localThres){ 	 // 前面白，但右前方黑，扶墙直走
+            x = frontX;
+            y = frontY;
+            setNewPoint;
+            turn = 0;
+        } else{ 	 	 	 	 	 // 前面白，右前方白，拐过去看看
+            x = frontRightX;
+            y = frontRightY;
+            nxt = (nxt + 1) % 4; // 右转
+            setNewPoint;
+            turn = 0;
+        }
+    }
+    #undef UDir
+    #undef setNewPoint
+    #undef MAXN
+}
+void triFiltering(UDPos ptsN,FPos *borderPts){   // 对巡线点三角滤波
+    // 使用临时数组存储滤波结果，避免计算过程中覆盖原始数据
+    FPos temp[MAXX+MAXY] = {0}; // 存储x和y坐标的滤波结果
+    
+    // 对每个点进行三角滤波
+    for(UDPos i = 0; i < ptsN; i++){
+        // 计算当前点的有效卷积范围
+        UDPos start = (i < TRI_HALF_KERNEL) ? 0 : i - TRI_HALF_KERNEL;
+        UDPos end = (i + TRI_HALF_KERNEL >= ptsN) ? ptsN - 1 : i + TRI_HALF_KERNEL;
+        
+        // 三角滤波权重计算与应用
+        FPos sumX = 0, sumY = 0; // 加权和
+        FPos weightSum = 0;      // 权重总和
+        
+        // 应用三角权重进行滤波
+        for(UDPos j = start; j <= end; j++){
+            // 计算三角权重：距离中心越近，权重越大
+            FPos distance = fabs((FPos)(j - i));
+            FPos weight = (TRI_HALF_KERNEL + 1) - distance;
+            
+            // 累加加权坐标值
+            sumX += borderPts[2 * j] * weight;      // x坐标
+            sumY += borderPts[2 * j + 1] * weight;  // y坐标
+            weightSum += weight;
+        }
+        
+        // 避免除零错误
+        if(weightSum > 0){
+            temp[2 * i] = sumX / weightSum;      // 滤波后的x坐标
+            temp[2 * i + 1] = sumY / weightSum;  // 滤波后的y坐标
+        }
+    }
+    
+    // 将滤波结果复制回原始数组
+    for(UDPos i = 0; i < ptsN; i++){
+        borderPts[2 * i] = temp[2 * i];      // x坐标
+        borderPts[2 * i + 1] = temp[2 * i + 1];  // y坐标
+    }
+}
+void resamplePoints(FPos *borderPts,UDPos *num){ // 在折线上根据 RESAMPLE_DIS 等距重采样
+    if(*num < 2) return; // 至少需要2个点才能进行重采样
+    
+    // 创建临时数组存储重采样后的点
+    FPos tempPts[2 * (*num)]; // 最大可能的点数不会超过原始点数
+    UDPos newNum = 0;
+    
+    // 添加起点
+    tempPts[0] = borderPts[0];
+    tempPts[1] = borderPts[1];
+    newNum = 1;
+    
+    // 使用用户提供的更简洁的重采样算法
+    int remain = 0;
+    for(int i = 0; i < *num - 1 && newNum < *num; i++){
+        float x0 = borderPts[2 * i];
+        float y0 = borderPts[2 * i + 1];
+        float dx = borderPts[2 * (i + 1)] - x0;
+        float dy = borderPts[2 * (i + 1) + 1] - y0;
+        float dn = sqrtf(dx * dx + dy * dy);
+        
+        // 避免除以零
+        if(dn < 0.001f) continue;
+        
+        // 标准化方向向量
+        dx /= dn;
+        dy /= dn;
+        
+        // 处理当前线段上的重采样点
+        while(remain < dn && newNum < *num){
+            x0 += dx * remain;
+            y0 += dy * remain;
+            tempPts[2 * newNum] = x0;
+            tempPts[2 * newNum + 1] = y0;
+            newNum++;
+            dn -= remain;
+            remain = RESAMPLE_DIS;
+        }
+        remain -= dn;
+    }
+    
+    // 确保添加终点
+    if(newNum > 0 && newNum < *num){
+        tempPts[2 * newNum] = borderPts[2 * (*num - 1)];
+        tempPts[2 * newNum + 1] = borderPts[2 * (*num - 1) + 1];
+        newNum++;
+    }
+    
+    // 将临时数组中的点复制回原数组
+    for(int i = 0; i < newNum; i++){
+        borderPts[2 * i] = tempPts[2 * i];
+        borderPts[2 * i + 1] = tempPts[2 * i + 1];
+    }
+    
+    // 更新点的数量
+    *num = newNum;
+}
+void getTurningAngles(FPos *borderPts,FAng *borderAng,UDPos num){ // 获得转角
+    // 采用改进的角度计算方法，使用前后点向量夹角
+    for(UDPos i = 0; i < num; i++){
+        // 边界点直接设为0
+        if(i <= 0 || i >= num - 1){
+            borderAng[i] = 0;
+            continue;
+        }
+        
+        // 计算前向点索引
+        int prevIdx = clip(i - ANG_KERNAL, 0, (int)(num - 1));
+        int nextIdx = clip(i + ANG_KERNAL, 0, (int)(num - 1));
+        
+        // 获取坐标点
+        FPos x = borderPts[2 * i];
+        FPos y = borderPts[2 * i + 1];
+        FPos prevX = borderPts[2 * prevIdx];
+        FPos prevY = borderPts[2 * prevIdx + 1];
+        FPos nextX = borderPts[2 * nextIdx];
+        FPos nextY = borderPts[2 * nextIdx + 1];
+        
+        // 计算向量
+        FPos dx1 = x - prevX;
+        FPos dy1 = y - prevY;
+        FPos dn1 = sqrtf(dx1 * dx1 + dy1 * dy1);
+        
+        FPos dx2 = nextX - x;
+        FPos dy2 = nextY - y;
+        FPos dn2 = sqrtf(dx2 * dx2 + dy2 * dy2);
+        
+        // 避免除零错误
+        if(dn1 < 0.001f || dn2 < 0.001f){
+            borderAng[i] = 0;
+            continue;
+        }
+        
+        // 计算单位向量
+        FPos c1 = dx1 / dn1;
+        FPos s1 = dy1 / dn1;
+        FPos c2 = dx2 / dn2;
+        FPos s2 = dy2 / dn2;
+        
+        // 计算向量夹角
+        borderAng[i] = atan2f(c1 * s2 - c2 * s1, c2 * c1 + s2 * s1);
+        
+        // 确保角度在合理范围内
+        if(borderAng[i] < 0) borderAng[i] += 2 * PI;
+    }
+}
+// 常量定义
+#define SHARP_ANGLE_THRES (80.0f * PI / 180.0f) // 锐角阈值：80度
+#define RIGHT_ANGLE_MIN_THRES (60.0f * PI / 180.0f) // 直角最小阈值：60度
+#define RIGHT_ANGLE_MAX_THRES (120.0f * PI / 180.0f) // 直角最大阈值：120度
+#define STRAIGHT_THRES (10.0f * PI / 180.0f) // 直线阈值：10度
+#define CURVE_THRESHOLD_PERCENT (0.3f) // 曲线判断百分比
+
+
+inline void findCorner(FAng *borderAng,UDPos num,uint8 dir){    
+    // 寻找角点 - 优化版
+    uint8 LFound=FALSE,VFound=FALSE,isCurve=FALSE,isStraight=TRUE;
+    
+    // 遍历所有点，判断角点类型
+    if(num < 3) return; // 点数太少无法判断角点
+    
+    // 统计曲线点数
+    UDPos curveCount = 0;
+    FPos maxSlopeChange = 0; // 最大斜率变化
+    
+    // 遍历判断角点
+    for(UDPos i = 1; i < num - 1; i++){
+        // 计算相邻点之间的角度差
+        FPos ang1 = borderAng[i - 1];
+        FPos ang2 = borderAng[i];
+        FPos ang3 = borderAng[i + 1];
+        
+        // 计算角度变化
+        FPos diff1 = fabs(ang2 - ang1);
+        FPos diff2 = fabs(ang3 - ang2);
+        
+        // 调整角度差到 [-PI, PI] 范围
+        if(diff1 > PI) diff1 = 2 * PI - diff1;
+        if(diff2 > PI) diff2 = 2 * PI - diff2;
+        
+        // 记录最大斜率变化
+        FPos currentChange = diff1 + diff2;
+        if(currentChange > maxSlopeChange) maxSlopeChange = currentChange;
+        
+        // 判断是否为直线段
+        if(diff1 < STRAIGHT_THRES && diff2 < STRAIGHT_THRES){
+            // 直线段，继续判断
+        } else {
+            isStraight = FALSE; // 只要有一点不是直线，整体不是直线
+        }
+        
+        // 计算总角度变化
+        FPos totalDiff = diff1 + diff2;
+        
+        // 优化的锐角（V型）判断 - 80度以上
+        if(totalDiff > SHARP_ANGLE_THRES){
+            VFound = TRUE;
+            // 记录角点位置 - 优先记录离起点近的拐点
+            if(dir == 0 && (VId[0] == 0 || i < VId[0])) VId[0] = i; // 左边线
+            else if(dir == 1 && (VId[1] == 0 || i < VId[1])) VId[1] = i; // 右边线
+            break; // 找到锐角后可以提前退出
+        }
+        
+        // 优化的直角（L型）判断 - 60-120度
+        if(totalDiff >= RIGHT_ANGLE_MIN_THRES && totalDiff <= RIGHT_ANGLE_MAX_THRES){
+            LFound = TRUE;
+            // 记录角点位置 - 优先记录离起点近的拐点
+            if(dir == 0 && (LId[0] == 0 || i < LId[0])) LId[0] = i; // 左边线
+            else if(dir == 1 && (LId[1] == 0 || i < LId[1])) LId[1] = i; // 右边线
+        }
+        
+        // 判断曲线（J型）
+        if(diff1 > CURVE_THRES || diff2 > CURVE_THRES){
+            curveCount++;
+        }
+    }
+    
+    // 综合判断是否为曲线
+    if(curveCount > num * CURVE_THRESHOLD_PERCENT || 
+       (maxSlopeChange > STRAIGHT_THRES && !isStraight)){
+        isCurve = TRUE;
+    }
+        
+    // 记录角点类型
+    rstInflectPoint(VFound,LFound,isCurve,dir);
+}
+
+
+
+void imageProcess(){
+//    while(cameraProcessFlag==TRUE);
+//    cameraProcessFlag=TRUE;
+    // 从近处左右寻黑白跳变点
+    UPos xl=MAXX/2-BEGIN_X,xr=MAXX/2+BEGIN_X,y0=BEGIN_Y;
+    for(;xl>0;xl--)         if(getPixel(xl,y0)<=THRES) break;
+    for(;xr<MAXX-1;xr++)    if(getPixel(xr,y0)<=THRES) break;
+    
+    // 记录之前的丢线状态
+    uint8 prevLostStatus = lostStatus;
+    
+    lostStatus=0;
+    if(INV_PLOT[y0][xl][0]<LOSS_THRES) lostStatus|=1;
+    if(INV_PLOT[y0][xr][0]>MAXX-1-LOSS_THRES) lostStatus|=2;
+    if(lostStatus!=3&&curState==GoCrossMid){
+        curState=GoCrossAfter;
+    }
+    
+    // 更新丢线计数
+    if(lostStatus & 1) leftLostCount++;
+    else leftLostCount = 0;
+    if(lostStatus & 2) rightLostCount++;
+    else rightLostCount = 0;
+    
+    // 更新十字检测帧计数
+    if(curState == GoCross || curState == GoCrossMid){
+        crossCheckFrame++;
+    } else {
+        crossCheckFrame = 0;
+        crossFoundFrame = 0;
+    }
+    
+    // 十字元素检测 - CROSS_NONE到CROSS_BEGIN
+    if(curState != GoCross && curState != GoCrossMid && curState != GoCrossAfter){
+        // 扩展判断条件：左侧拐点右侧非直线，右侧拐点左侧非直线
+        uint8 leftCornerFound = lptVFound() || lptLFound();
+        uint8 rightCornerFound = rptVFound() || rptLFound();
+        uint8 rightIsNonStraight = FALSE;
+        uint8 leftIsNonStraight = FALSE;
+        
+        // 判断右侧是否非直线（用于左侧拐点情况）
+        if(rptsN > 3){
+            float maxAngleDiff = 0;
+            for(UDPos i = 1; i < rptsN - 1; i++){
+                float angleDiff = fabs(borderRAng[i] - borderRAng[i-1]);
+                if(angleDiff > PI) angleDiff = 2*PI - angleDiff;
+                if(angleDiff > maxAngleDiff) maxAngleDiff = angleDiff;
+            }
+            rightIsNonStraight = (maxAngleDiff > CROSS_ANGLE_THRESHOLD);
+        }
+        
+        // 判断左侧是否非直线（用于右侧拐点情况）
+        if(lptsN > 3){
+            float maxAngleDiff = 0;
+            for(UDPos i = 1; i < lptsN - 1; i++){
+                float angleDiff = fabs(borderLAng[i] - borderLAng[i-1]);
+                if(angleDiff > PI) angleDiff = 2*PI - angleDiff;
+                if(angleDiff > maxAngleDiff) maxAngleDiff = angleDiff;
+            }
+            leftIsNonStraight = (maxAngleDiff > CROSS_ANGLE_THRESHOLD);
+        }
+        
+        // 左右线均发现拐点，或扩展条件满足
+        if((leftCornerFound && rightIsNonStraight) || 
+           (rightCornerFound && leftIsNonStraight) ||
+           (leftCornerFound && rightCornerFound)){
+            crossFoundFrame++;
+            // 连续多帧检测到才进入十字状态，提高稳定性
+            if(crossFoundFrame >= 3){
+                curState = GoCross; // GoCross对应CROSS_BEGIN
+                crossCheckFrame = 0;
+            }
+        } else {
+            crossFoundFrame = 0;
+        }
+    }
+    
+    // 圆环元素检测和状态切换 - 进环前
+    if(curState != GoCircle && curState != GoCross && curState != GoCrossMid && curState != GoCrossAfter){
+        // 特征：右边连续，左边线出去早；右边丢线少，左边丢线多，双边丢线少
+        if((lostStatus & 1) && !(lostStatus & 2) ){
+            // 特征：左下角存在角点
+            if(VId[0] > 0 && VId[0] < lptsN/2){
+                // 特征：搜索截止行很远（通过点数判断）
+                if(rptsN > 5){ // 右边线点数多，说明搜索截止行远
+                    curState = GoCircle;
+                    circleDir = LeftCircle; // 假设是左圆环
+                    circleState = CircleFound;
+                    circleCheckFrame = 0;
+                }
+            }
+        }
+    }
+    if(curState != GoCircle && curState != GoCross && curState != GoCrossMid && curState != GoCrossAfter){
+        // 特征：左边连续，右边线出去早；左边丢线少，右边丢线多，双边丢线少
+        if((lostStatus & 2) && !(lostStatus & 1) ){
+            // 特征：右下角存在角点
+            if(VId[1] > 0 && VId[1] < rptsN/2){
+                // 特征：搜索截止行很远（通过点数判断）
+                if(lptsN > 5){ // 左边线点数多，说明搜索截止行远
+                    curState = GoCircle;
+                    circleDir = RightCircle; // 假设是右圆环
+                    circleState = CircleFound;
+                    circleCheckFrame = 0;
+                }
+            }
+        }
+    }
+    switch(lostStatus){
+        case 1: // 左边丢失
+            trackState=TrackRight; break;
+        case 2: // 右边丢失
+            trackState=TrackLeft; break;
+        case 3: // 左右丢失
+            if(curState==GoCross){
+                curState=GoCrossMid;
+            }
+            break;
+        default: break;
+    }
+    
+    
+    // 十字状态处理 - CROSS_BEGIN到CROSS_IN
+    if(curState == GoCross){
+        // 条件：近线过少或距离角点过近
+        if((lptsN < CROSS_MIN_POINTS || rptsN < CROSS_MIN_POINTS) || 
+           (VId[0] > 0 && VId[0] < CROSS_CORNER_DISTANCE_THRESHOLD) ||
+           (VId[1] > 0 && VId[1] < CROSS_CORNER_DISTANCE_THRESHOLD)){
+            curState = GoCrossMid; // GoCrossMid对应CROSS_IN
+            // 记录当前生成角度，用于十字巡线
+            lastCrossGenAngle = genAngle;
+        }
+        // 重新发现近线，回到CROSS_NONE
+        if(lptsN >= CROSS_MIN_POINTS && rptsN >= CROSS_MIN_POINTS && 
+           VId[0] == 0 && VId[1] == 0){
+            curState = GoStraight;
+        }
+    }
+    
+    // 圆环状态处理 - 进环预备
+    if(curState == GoCircle && circleState == CircleFound){
+        // 左圆环特征：左边界起始点变高或丢线，左下角角点消失
+        // 右圆环特征：右边界起始点变低或丢线，右下角角点消失
+        if(((circleDir == LeftCircle && (xl > BEGIN_X * 1.5f || (lostStatus & 1)) && VId[0] == 0) ||
+            (circleDir == RightCircle && (xr < MAXX - BEGIN_X * 1.5f || (lostStatus & 2)) && VId[1] == 0))){
+            circleState = CirclePre;
+        }
+    }
+    
+    // 圆环状态处理 - 进环
+    if(curState == GoCircle && circleState == CirclePre){
+        // 左圆环特征：右边连续，左边呈弧段，线出屏幕早
+        // 右圆环特征：左边连续，右边呈弧段，线出屏幕早
+        if((circleDir == LeftCircle && !(lostStatus & 2) && (lostStatus & 1) && lptsN < rptsN/2) ||
+            (circleDir == RightCircle && !(lostStatus & 1) && (lostStatus & 2) && rptsN < lptsN/2)){
+            circleState = CircleIn;
+        }
+    }
+    // 十字近线过少时，巡远线 - 对应图示功能
+    if(curState==GoCrossMid || (curState==GoCross && (lptsN < CROSS_MIN_POINTS || rptsN < CROSS_MIN_POINTS))){ // CROSS_IN或CROSS_BEGIN近线过少时巡远线
+        int xMid; y0 = BEGIN_FAR_Y;
+        if(curState==GoCross&&(genAngle<3*PI/5 && genAngle>2*PI/5)){
+            xMid=(MAXX/2)+(BEGIN_FAR_Y-BEGIN_Y)/tan(genAngle);
+        }else{
+            xMid=MAXX/2;
+        }
+        if(getPixel((UPos)xMid,y0)<=THRES){
+            for(int i=1;xMid-i-1>=0 && xMid+i+1<MAXX;i+=2){
+                if(getPixel((UPos)xMid-i,y0)>THRES){
+                    xMid=xMid-i-1; break;
+                }else if(getPixel((UPos)xMid+i,y0)>THRES){
+                    xMid=xMid+i+1; break;
+                }
+            }
+        }
+        xl=xMid-BEGIN_X; xr=xMid+BEGIN_X;
+        for(;xl>0;xl--)     if(getPixel(xl,y0)<=THRES) break;
+        for(;xr<MAXX-1;xr++)if(getPixel(xr,y0)<=THRES) break;
+        if(((INV_PLOT[y0][xl][0]<LOSS_THRES&&INV_PLOT[y0][xr][0]>MAXX-1-LOSS_THRES) || ((xr-xl)>48 && (genAngle<2*PI/5 || genAngle>3*PI/5)) ) && curState==GoCross){
+            xl=0;xr=MAXX; lptsN=rptsN=tptsN=0;
+            rstInflectPoint(FALSE,FALSE,FALSE,0);
+            rstInflectPoint(FALSE,FALSE,FALSE,1);
+            return;
+        }
+    }
+    
+    
+    // 迷宫法自适应寻边线
+    findBorderLineL(xl+2,y0);
+    findBorderLineR(xr-2,y0);
+    // 三角滤波1
+    triFiltering(lptsN,borderLPts[0]);
+    triFiltering(lptsN,borderLPts[1]);
+    triFiltering(rptsN,borderRPts[0]);
+    triFiltering(rptsN,borderRPts[1]);
+    // 边线等距采样
+    resamplePoints(borderLPts[0],&lptsN);
+    resamplePoints(borderRPts[0],&rptsN);
+    // 边线获取转角
+    getTurningAngles(borderLPts[0],borderLAng,lptsN);
+    getTurningAngles(borderRPts[0],borderRAng,rptsN);
+    // 检查角点并写入
+    clearInflectPoint();
+    findCorner(borderLAng,lptsN,0);
+    findCorner(borderRAng,rptsN,1);
+    
+    // 圆环状态处理 - 环内
+    if(curState == GoCircle && circleState == CircleIn){
+        // 左圆环特征：同正常弯道，右无角点
+        // 右圆环特征：同正常弯道，左无角点
+        if((circleDir == LeftCircle && !rptVFound() && !rptLFound()) ||
+            (circleDir == RightCircle && !lptVFound() && !lptLFound())){
+            circleState = CircleRun;
+        }
+    }
+    
+    // 圆环状态处理 - 出环
+    if(curState == GoCircle && (circleState == CircleRun || circleState == CircleRunPre)){
+        // 左圆环特征：右侧角点、右侧线从右侧出图像
+        // 右圆环特征：左侧角点、左侧线从左侧出图像
+        if(((circleDir == LeftCircle && (rptVFound() || rptLFound())) ||
+            (circleDir == RightCircle && (lptVFound() || lptLFound())))){
+            circleState = CircleOutFound;
+        }
+    }
+    
+    // 圆环状态处理 - 出环后
+    if(curState == GoCircle && (circleState == CircleOutFound || circleState == CircleOutPre)){
+        // 左圆环特征：左侧角点消失，边界起始点变低，左线连续
+        // 右圆环特征：右侧角点消失，边界起始点变高，右线连续
+        if((circleDir == LeftCircle && !lptVFound() && !lptLFound() && !(lostStatus & 1) && xl < MAXX/2 - BEGIN_X/2) ||
+            (circleDir == RightCircle && !rptVFound() && !rptLFound() && !(lostStatus & 2) && xr > MAXX/2 + BEGIN_X/2)){
+            circleState = CircleOut;
+        }
+    }
+    
+    // 圆环状态处理 - 结束
+    if(curState == GoCircle && circleState == CircleOut){
+        // 左圆环特征：左侧从丢线到不丢线，离开圆环状态
+        // 右圆环特征：右侧从丢线到不丢线，离开圆环状态
+        if((circleDir == LeftCircle && !(lostStatus & 1) && lptsN > 5) ||
+            (circleDir == RightCircle && !(lostStatus & 2) && rptsN > 5)){
+            curState = GoStraight;
+            circleState = CircleNone;
+            circleDir = NoCircle;
+            leftLostCount = 0;
+            rightLostCount = 0;
+        }
+    }
+//    cameraProcessFlag=FALSE;
+    if(curState==GoCrossAfter){
+        if(lptsN<3&&rptsN<3) curState=GoCrossMid;
+    }
+    // 检查斑马线 - 根据要求修改：在原图上从中间向两侧搜索
+    uint8 bwJumpCount = 0;
+    UPos midX = MAXX / 2;
+    UPos scanY = BW_Y; // 保持使用BW_Y常量，但确保它靠近车身
+    
+    // 计算扫描线上的平均阈值（局部二值化）
+    uint32 sum = 0;
+    uint16 count = 0;
+    // 先计算扫描线上的平均灰度值作为局部阈值
+    for(UPos x = 0; x < MAXX; x++){
+        sum += getPixelOrigin(x, scanY); // 使用原图而不是透视变换图
+        count++;
+    }
+    uint8 localThres = (count > 0) ? (uint8)(sum / count) : THRES; // 如果无法计算，回退到全局阈值
+    
+    // 从中间向左搜索
+    uint8 lastPixelLeft = getPixelOrigin(midX, scanY);
+    for(UPos x = midX - 1; x > 0; x--){
+        uint8 currentPixel = getPixelOrigin(x, scanY);
+        // 检测白到黑的跳变（更符合斑马线特征）
+        if(lastPixelLeft > localThres && currentPixel <= localThres){
+            bwJumpCount++;
+        }
+        lastPixelLeft = currentPixel;
+    }
+    
+    // 从中间向右搜索
+    uint8 lastPixelRight = getPixelOrigin(midX, scanY);
+    for(UPos x = midX + 1; x < MAXX; x++){
+        uint8 currentPixel = getPixelOrigin(x, scanY);
+        // 检测白到黑的跳变
+        if(lastPixelRight > localThres && currentPixel <= localThres){
+            bwJumpCount++;
+        }
+        lastPixelRight = currentPixel;
+    }
+    
+    // 如果跳变次数超过阈值，认为是斑马线
+    if(bwJumpCount >= BW_JUMP_THRES){
+        curState=StopCar;
+    }
+}
+
+void getTrackMethod(void){
+    // 这里你可能用到 getTrackLineViaPointAndAngle 函数或者 getTrackLine 函数，思考一下使用场景呗
+    if(curState==GoCross&&(((lptsN<5||rptsN<5)||(lostStatus&3)))){ // 大概什么严重挫折/qwq
+        // 算一下 genAngle 吧
+        if(lptsN>5&&rptsN>5){ // 左右都有足够的点，取平均
+            genAngle=(borderLAng[0]+borderRAng[0])/2;
+        }else if(lptsN>5){ // 只有左边有点，基于左边
+            genAngle=borderLAng[0];
+        }else if(rptsN>5){ // 只有右边有点，基于右边
+            genAngle=borderRAng[0];
+        }else{ // 都没有足够的点，保持原有角度
+            genAngle=genAngle;
+        }
+        if(genAngle>1e-8)
+            getTrackLineViaPointAndAngle(genAngle,0,0);
+        else getTrackLine();
+    }else if(curState==GoCrossMid){ // CROSS_IN状态的轨迹生成
+        // 使用保存的角度或默认直线角度
+        if(lastCrossGenAngle > 1e-8)
+            getTrackLineViaPointAndAngle(lastCrossGenAngle,0,0);
+        else
+            getTrackLineViaPointAndAngle(PI/2,0,0); // 默认直线前进
+    }else if(curState==GoCircle&&(circleState==CircleIn)){ // 进环时使用固定斜线
+        if(circleDir==RightCircle)
+            getTrackLineViaPointAndAngle(PI/4,0,0); // 右圆环进环固定斜线
+        else getTrackLineViaPointAndAngle(3*PI/4,0,0); // 左圆环进环固定斜线
+    }else if(curState==GoCircle&&(circleState==CircleRunPre)){
+        if(circleDir==RightCircle)
+            getTrackLineViaPointAndAngle(PI/3,0,0); // 参数自己定
+        else getTrackLineViaPointAndAngle(2*PI/3,0,0); // 参数自己定
+    }else if(curState==GoCircle&&(circleState==CircleOutPre||(circleState==CircleOutFound&&(
+            (circleDir==RightCircle&&(VId[0]<10||(!lptVFound())))||
+            (circleDir==LeftCircle&&(VId[1]<10||(!rptVFound())))
+        )))){
+        if(circleDir==RightCircle) getTrackLineViaPointAndAngle(PI/4,0,0);
+        else getTrackLineViaPointAndAngle(3*PI/4,0,0);
+    }else{
+        getTrackLine();
+    }
+    
+    // 圆环特殊情况处理：如果圆环状态下两边都丢失，使用上次成功的轨迹
+    if(curState==GoCircle&&(lostStatus&3)&&circleCheckFrame>0){
+        if(circleDir==RightCircle)
+            getTrackLineViaPointAndAngle(PI/3,0,0); // 继续使用圆环内轨迹
+        else getTrackLineViaPointAndAngle(2*PI/3,0,0);
+    }
+    
+    // 十字特殊情况处理：如果十字状态下两边都丢失，保持原有轨迹
+    if((curState==GoCross||curState==GoCrossMid)&&(lostStatus&3)&&crossCheckFrame>0){
+        if(lastCrossGenAngle > 1e-8)
+            getTrackLineViaPointAndAngle(lastCrossGenAngle,0,0);
+        else
+            getTrackLineViaPointAndAngle(PI/2,0,0); // 默认直线前进
+    }
+}
+void getTrackLine(){
+    UDPos num=(trackState==TrackLeft?lptsN:rptsN);
+    FPos *borderPts=trackState==TrackLeft?borderLPts[0]:borderRPts[0]; tptsN=num;
+    // 偏移边线到中线去吧
+    for(UDPos i = 0; i < num; i++){
+        // 对于左边线，向右偏移TRACK_DIS距离
+        // 对于右边线，向左偏移TRACK_DIS距离
+        if(trackState == TrackLeft){
+            // 计算切线角度的法向量方向（向右）
+            FPos angle = borderLAng[i];
+            trackPts[0][i] = borderPts[2 * i] + TRACK_DIS * cos(angle);
+            trackPts[1][i] = borderPts[2 * i + 1] + TRACK_DIS * sin(angle);
+        } else {
+            // 计算切线角度的法向量方向（向左）
+            FPos angle = borderRAng[i];
+            trackPts[0][i] = borderPts[2 * i] - TRACK_DIS * cos(angle);
+            trackPts[1][i] = borderPts[2 * i + 1] - TRACK_DIS * sin(angle);
+        }
+    }
+}
+void getTrackLineViaPointAndAngle(FPos angle,FPos x0,FPos y0){ // angle 弧度输入， .__为0; ! 为 pi/2 ; __. 为pi
+    if(x0<1e-10||y0<1e-10){ // x0,y0置0时，自动获取巡线起点
+        if((trackState==TrackLeft||(lostStatus&2)!=0)&&(lostStatus&1)==0){
+            x0=borderLPts[0][0]+TRACK_DIS;
+            y0=borderLPts[1][0];
+        }else if((lostStatus&2)==0){
+            x0=borderRPts[0][0]-TRACK_DIS;
+            y0=borderRPts[1][0];
+        }else{
+            x0=MAXX/2;
+            y0=MAXY;
+        }
+    }
+    tptsN=(MAXX+MAXY)/RESAMPLE_DIS;
+    for(UDPos i=0;i<tptsN;i++){
+        trackPts[0][i]=x0+i*cos(angle)*RESAMPLE_DIS;
+        trackPts[1][i]=y0-i*sin(angle)*RESAMPLE_DIS;
+    }
+}
+uint8* genOutput(){ // 调试的时候，可以用它生成一幅标记左右点的图像
+//    while(cameraProcessFlag==TRUE);
+//    cameraProcessFlag=TRUE;
+    for(UPos y=0;y<MAXY;y++) for(UPos x=0;x<MAXX;x++){
+        outImg[y][x]=getPixel(x,y);
+    }
+    for(int i=0;i<lptsN;i++){
+        outImg[(int)clip(borderLPts[1][i]  ,0,MAXY-1)][(int)clip(borderLPts[0][i]  ,0,MAXX-1)]=255;
+        outImg[(int)clip(borderLPts[1][i]-1,0,MAXY-1)][(int)clip(borderLPts[0][i]  ,0,MAXX-1)]=0;
+        outImg[(int)clip(borderLPts[1][i]+1,0,MAXY-1)][(int)clip(borderLPts[0][i]  ,0,MAXX-1)]=0;
+        outImg[(int)clip(borderLPts[1][i]  ,0,MAXY-1)][(int)clip(borderLPts[0][i]-1,0,MAXX-1)]=0;
+        outImg[(int)clip(borderLPts[1][i]  ,0,MAXY-1)][(int)clip(borderLPts[0][i]+1,0,MAXX-1)]=0;
+    }
+    for(int i=0;i<rptsN;i++){
+        outImg[(int)clip(borderRPts[1][i]  ,0,MAXY-1)][(int)clip(borderRPts[0][i]  ,0,MAXX-1)]=255;
+        outImg[(int)clip(borderRPts[1][i]-1,0,MAXY-1)][(int)clip(borderRPts[0][i]  ,0,MAXX-1)]=0;
+        outImg[(int)clip(borderRPts[1][i]+1,0,MAXY-1)][(int)clip(borderRPts[0][i]  ,0,MAXX-1)]=0;
+        outImg[(int)clip(borderRPts[1][i]  ,0,MAXY-1)][(int)clip(borderRPts[0][i]-1,0,MAXX-1)]=0;
+        outImg[(int)clip(borderRPts[1][i]  ,0,MAXY-1)][(int)clip(borderRPts[0][i]+1,0,MAXX-1)]=0;
+    }
+    for(int i=0;i<tptsN;i++){
+        outImg[(int)clip(trackPts[1][i]  ,0,MAXY-1)][(int)clip(trackPts[0][i]  ,0,MAXX-1)]=0;
+        outImg[(int)clip(trackPts[1][i]-1,0,MAXY-1)][(int)clip(trackPts[0][i]  ,0,MAXX-1)]=0;
+        outImg[(int)clip(trackPts[1][i]+1,0,MAXY-1)][(int)clip(trackPts[0][i]  ,0,MAXX-1)]=0;
+        outImg[(int)clip(trackPts[1][i]  ,0,MAXY-1)][(int)clip(trackPts[0][i]-1,0,MAXX-1)]=0;
+        outImg[(int)clip(trackPts[1][i]  ,0,MAXY-1)][(int)clip(trackPts[0][i]+1,0,MAXX-1)]=0;
+    }
+    for(int i=0;i<lptsN;i++) printf("%lf ",borderLAng[i]*180/PI); printf("END\n");
+    for(int i=0;i<rptsN;i++) printf("%lf ",borderRAng[i]*180/PI); printf("END\n");
+    cameraProcessFlag=FALSE;
+    return (uint8*)outImg;
+}
+uint8 lGoesOut(){   // 判断左侧线走着走着就出界了
+    if((lostStatus&1)!=0) return TRUE;
+    if(INV_PLOT[(int)borderLPts[1][lptsN-1]][(int)borderLPts[0][lptsN-1]][0]<3) return TRUE;
+    if(borderLPts[0][lptsN-1]<=1.0*MAXX/4) return TRUE;
+    return FALSE;
+}
+uint8 rGoesOut(){   // 同理
+    if((lostStatus&2)!=0) return TRUE;
+    if(INV_PLOT[(int)borderRPts[1][rptsN-1]][(int)borderRPts[0][rptsN-1]][0]>MAXX-1-3) return TRUE;
+    if(borderRPts[0][rptsN-1]>=3.0*MAXX/4) return TRUE;
+    return FALSE;
+}
+// 逆透视变换表，自己去测算
+const UPos INV_PLOT[MT9V03X_H][MT9V03X_W][2]={
+{{24,9},{24,9},...},
+{{23,9},{24,9},...},
+...
+};
