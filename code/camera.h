@@ -36,8 +36,9 @@
 
 #define MAXX MT9V03X_W
 #define MAXY MT9V03X_H
+// PI已在zf_device_gnss.h中定义，不需要重复定义
 #define BEGIN_X (5)              // 扫描起始坐标（一个略大于 0 的数）
-#define BEGIN_Y (80)              // 近处水平线纵坐标，大一些
+#define BEGIN_Y (115)             // 近处水平线纵坐标，大一些（更靠近车身）
 #define BEGIN_FAR_Y (40)          // 远处水平线纵坐标，小一些
 #define HALF_KERNEL (7)          // 自适应阈值半矩形大小 参考值：7
 #define TRI_HALF_KERNEL (12)      // 三角滤波半卷积核大小，参考值：12

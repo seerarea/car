@@ -58,7 +58,7 @@ void core1_main(void)
     cpu_wait_event_ready();                 // 等待所有核心初始化完毕
     // 斑马线后开车，这时可以看到斑马线，不能刚开始就触发停车对吧
     uint8 COUNTER=0;
-    uint8 debugCounter=0; // 调试计数器，用于串口输出
+    // debugCounter已移除，状态信息在updState()中统一输出
     // 初始化时设置一个合理的阈值
     static UPix lastThres = 100; // 上次的阈值，用于平滑处理，初始值100
     if(THRES < 80 || THRES > 140) {
@@ -99,16 +99,12 @@ void core1_main(void)
                 }
                 lastThres = THRES;  // 更新上次阈值
                 
-                // 调试输出：每50帧输出一次阈值（串口）
-                printf("CPU1: THRES=%d (raw:%d, last:%d)\r\n", THRES, newThres, lastThres);
+                // 调试输出：每50帧输出一次阈值（串口，简化）
+                printf("[阈值] %d (raw:%d)\r\n", THRES, newThres);
                 COUNTER=0;
             }
             
-            // 调试输出：每500帧输出一次详细信息（可选）
-            if((++debugCounter) == 500) {
-                printf("Frame: THRES=%d, LostStatus=%d\r\n", THRES, lostStatus);
-                debugCounter = 0;
-            }
+            // 已移除冗余调试输出，状态信息在updState()中统一输出
             // 图像处理主函数
             imageProcess();                 // in camera.c
             

@@ -12,6 +12,8 @@ FPos tmp1[MAXX+MAXY],tmp2[MAXX+MAXY];
 UPix THRES=0;                                           // 小于等于记为0，大于记为1
 FPos borderLPts[2][MAXX+MAXY],borderRPts[2][MAXX+MAXY];
 FPos trackPts[2][MAXX+MAXY];
+FPos lastTrackPts[2][MAXX+MAXY];  // 上一帧的中线点，用于平滑过渡
+UDPos lastTptsN = 0;  // 上一帧的中线点数
 FAng borderLAng[MAXX+MAXY],borderRAng[MAXX+MAXY];
 UDPos lptsN,rptsN,tptsN;
 IFX_ALIGN(4) UPix outImg[MAXY][MAXX];
@@ -80,22 +82,42 @@ UPix getThres(){
     UDPos HistoGram[256]={0};                           // 灰度分布直方图
     
     // 1. 统计图像灰度直方图（使用原始图像，不使用逆透视变换）
-    // for(UPos y=0; y<MAXY; y++){
-    //     for(UPos x=0; x<MAXX; x++){
-    //         HistoGram[getPixel(x, y)]++;
-    //     }
-    // }
-    // 改用原始图像计算阈值
+    // 优化：只在赛道可能出现的区域计算阈值，忽略图像上方和边缘的反光区域
+    // 赛道通常在图像下方（Y坐标较大），且集中在中间区域
     extern uint8 mt9v03x_image[MT9V03X_H][MT9V03X_W];
-    for(UPos y=0; y<MT9V03X_H; y++){
-        for(UPos x=0; x<MT9V03X_W; x++){
-            HistoGram[mt9v03x_image[y][x]]++;
+    
+    // 定义感兴趣区域（ROI）：只统计赛道可能出现的区域
+    // 忽略图像上方1/3区域（通常是天空或反光背景）
+    // 忽略图像左右边缘各1/4区域（减少反光干扰）
+    UPos roiStartY = MT9V03X_H / 3;      // 从图像下方2/3开始
+    UPos roiStartX = MT9V03X_W / 4;      // 从图像中间1/2区域开始（左右各留1/4）
+    UPos roiEndX = MT9V03X_W - roiStartX; // 到图像中间1/2区域结束
+    
+    uint32 roiPixelCount = 0;  // ROI区域像素计数
+    
+    // 只统计ROI区域的灰度直方图
+    for(UPos y = roiStartY; y < MT9V03X_H; y++){
+        for(UPos x = roiStartX; x < roiEndX; x++){
+            UPix pixelValue = mt9v03x_image[y][x];
+            HistoGram[pixelValue]++;
+            roiPixelCount++;
         }
+    }
+    
+    // 如果ROI区域像素太少，回退到全图统计
+    if(roiPixelCount < MT9V03X_H * MT9V03X_W / 10){
+        // ROI区域太小，使用全图统计
+        for(UPos y=0; y<MT9V03X_H; y++){
+            for(UPos x=0; x<MT9V03X_W; x++){
+                HistoGram[mt9v03x_image[y][x]]++;
+            }
+        }
+        roiPixelCount = MT9V03X_H * MT9V03X_W;
     }
     
     // 2. 使用大津法（Otsu's Method）计算最优阈值
     // 使用前缀和优化：快速计算N?、N?和灰度和
-    uint32 total = MT9V03X_H * MT9V03X_W;  // 总像素数 M×N（使用原始图像尺寸）
+    uint32 total = roiPixelCount;  // 总像素数（使用ROI区域像素数）
     uint32 N1_prefix[256] = {0}; // 前缀和：N?[T] = 像素灰度 <= T 的像素个数（背景）
     uint32 sum1_prefix[256] = {0}; // 前缀和：背景像素灰度和（用于计算μ?）
     
@@ -152,6 +174,22 @@ UPix getThres(){
         }
     }
     
+    // 3. 阈值调整：对反光路面进行优化
+    // 如果阈值过低（<80），可能是反光导致，适当提高阈值
+    // 如果阈值过高（>180），可能是过暗环境，适当降低阈值
+    UPix adjustedThres = thres;
+    if(thres < 80){
+        // 阈值过低，可能是反光导致背景被误判为前景
+        // 适当提高阈值，减少反光误判
+        adjustedThres = thres + 15;  // 提高15个灰度级
+        if(adjustedThres > 255) adjustedThres = 255;
+    } else if(thres > 180){
+        // 阈值过高，可能是环境过暗
+        // 适当降低阈值
+        adjustedThres = thres - 10;
+        if(adjustedThres < 0) adjustedThres = 0;
+    }
+    
     // 调试输出：显示计算的关键参数
     static uint32 callCount = 0;
     if((++callCount) % 10 == 0) {  // 每10次调用输出一次，避免输出过多
@@ -165,14 +203,20 @@ UPix getThres(){
         double w2_final = (double)n2_final / total;
         double g_final = w1_final * w2_final * (mu1_final - mu2_final) * (mu1_final - mu2_final);
         
-        printf("Otsu: T=%d, N1=%lu, N2=%lu, w1=%.3f, w2=%.3f, mu1=%.1f, mu2=%.1f, g=%.1f\r\n", 
-               thres, n1_final, n2_final, w1_final, w2_final, mu1_final, mu2_final, g_final);
+        printf("Otsu: T=%d->%d, N1=%lu, N2=%lu, w1=%.3f, w2=%.3f, mu1=%.1f, mu2=%.1f, g=%.1f\r\n", 
+               thres, adjustedThres, n1_final, n2_final, w1_final, w2_final, mu1_final, mu2_final, g_final);
     }
     
-    return thres;
+    return adjustedThres;
 }
 // 基于原始图像计算大津法阈值（用于单独测试大津法）
+// 注意：此函数与getThres()使用相同的优化策略（ROI区域+阈值调整）
 UPix getThresOrigin(){
+    // 直接调用优化后的getThres()，保持一致性
+    return getThres();
+    
+    // 以下是旧代码，已废弃（保留用于参考）
+    /*
     UDPos HistoGram[256]={0};                           // 灰度分布直方图
     
     // 1. 统计原始图像的灰度直方图
@@ -260,6 +304,7 @@ UPix getThresOrigin(){
     }
     
     return thres;
+    */
 }
 
 inline UPix updateThres(){return THRES=getThres();}
@@ -306,14 +351,6 @@ static UPix getLocalThreshold(UPos u, UPos v) {
     UPix localThres = (mean > CLIP_VALUE) ? (mean - CLIP_VALUE) : 0;
     
     return localThres;
-}
-
-// 检查区域是否有效（用于巡线边界检查，在原始图像坐标上）
-static uint8 regionIsValid(UPos u, UPos v, SPos kernel) {
-    // 检查区域是否在图像范围内
-    if(u < kernel || u >= MT9V03X_W - kernel) return FALSE;
-    if(v < kernel || v >= MT9V03X_H - kernel) return FALSE;
-    return TRUE;
 }
 
 // 检查区域是否有效（用于巡线边界检查，在逆透视变换后的图像坐标上）
@@ -437,6 +474,7 @@ void findBorderLineR(UPos x,UPos y){ // 寻右边
             turn = 0;
         }
     }
+    
     #undef UDir
     #undef setNewPoint
 }
@@ -688,20 +726,64 @@ void imageProcess(){
     // 由于MAXX = MT9V03X_W，直接使用坐标（不需要转换）
     if(xl < LOSS_THRES) lostStatus|=1;
     if(xr > MAXX - 1 - LOSS_THRES) lostStatus|=2;
-    if(lostStatus!=3&&curState==GoCrossMid){
-        curState=GoCrossAfter;
+    // ========== 十字路口状态切换稳定性检查 ==========
+    // 使用静态变量记录状态切换的确认计数，避免单帧误判
+    static uint32 crossMidConfirmCount = 0;      // GoCross → GoCrossMid 确认计数器
+    static uint32 crossAfterConfirmCount = 0;    // GoCrossMid → GoCrossAfter 确认计数器
+    #define CROSS_STATE_CONFIRM_FRAMES (5)  // 需要连续5帧确认才切换状态
+    
+    // 十字路口状态切换：CROSS_IN → CROSS_NONE（重新发现近线）
+    if(curState==GoCrossMid){
+        if(lostStatus!=3 && lptsN > 10 && rptsN > 10){
+            // 丢线恢复，重新发现近线，切换到GoCrossAfter
+            crossAfterConfirmCount++;
+            if(crossAfterConfirmCount >= CROSS_STATE_CONFIRM_FRAMES){
+                curState=GoCrossAfter;
+                crossAfterConfirmCount = 0;  // 重置计数器
+            }
+        } else {
+            crossAfterConfirmCount = 0;  // 未满足条件，重置计数器
+        }
+    } else {
+        crossAfterConfirmCount = 0;  // 不在GoCrossMid状态，重置计数器
     }
+    
     switch(lostStatus){
         case 1: // 左边丢失
             trackState=TrackRight; break;
         case 2: // 右边丢失
             trackState=TrackLeft; break;
         case 3: // 左右丢失
+            // 十字路口状态切换：CROSS_BEGIN → CROSS_IN（近线过少/左右丢线）
+            // 添加稳定性检查：需要连续多帧确认
             if(curState==GoCross){
-                curState=GoCrossMid;
+                crossMidConfirmCount++;
+                if(crossMidConfirmCount >= CROSS_STATE_CONFIRM_FRAMES){
+                    curState=GoCrossMid;
+                    crossMidConfirmCount = 0;  // 重置计数器
+                    // 保存当前角度，用于巡远线
+                    if(lptsN>5 && rptsN>5){
+                        genAngle = (borderLAng[0] + borderRAng[0]) / 2.0f;
+                    } else if(lptsN>5){
+                        genAngle = borderLAng[0];
+                    } else if(rptsN>5){
+                        genAngle = borderRAng[0];
+                    }
+                    // 如果角度无效，使用默认值
+                    if(genAngle < 1e-8 && genAngle > -1e-8){
+                        genAngle = PI/2; // 默认直线前进
+                    }
+                }
+            } else {
+                crossMidConfirmCount = 0;  // 不在GoCross状态，重置计数器
             }
             break;
-        default: break;
+        default: 
+            // 未丢线，重置GoCross → GoCrossMid的确认计数器
+            if(curState != GoCrossMid && curState != GoCrossAfter){
+                crossMidConfirmCount = 0;
+            }
+            break;
     }
     if(curState==GoCrossMid||(curState==GoCross&&genAngle>1e-8)){ // 巡远线
         int xMid; y0 = BEGIN_FAR_Y;
@@ -753,36 +835,176 @@ void imageProcess(){
         if(lptsN<3&&rptsN<3) curState=GoCrossMid;
     }
     // 检查斑马线
-    // <代码挖空自己补>
-    if(0){ // <代码挖空自己补>
-        curState=StopCar;
+    // 在原图上找一条水平线（靠近车身），从中间分别向两侧搜索黑白跳变
+    uint8 bwJumpCount = 0;
+    UPos scanY = BEGIN_Y;  // 使用BEGIN_Y，靠近车身（Y坐标较大）
+    UPos midX = MT9V03X_W / 2;  // 图像中心X坐标（使用原始图像尺寸）
+    
+    // 计算扫描线上的平均灰度值作为局部阈值（平均二值化）
+    uint32 sum = 0;
+    uint16 count = 0;
+    for(UPos x = 0; x < MT9V03X_W; x++){
+        sum += getPixelOrigin(x, scanY);
+        count++;
+    }
+    UPix localThres = (count > 0) ? (UPix)(sum / count) : THRES;  // 如果无法计算，回退到全局阈值
+    
+    // 从中间向左搜索，统计白到黑的跳变
+    UPix lastPixelLeft = getPixelOrigin(midX, scanY);
+    for(UPos x = midX - 1; x > 0; x--){
+        UPix currentPixel = getPixelOrigin(x, scanY);
+        // 检测白到黑的跳变（白>阈值，黑<=阈值）
+        if(lastPixelLeft > localThres && currentPixel <= localThres){
+            bwJumpCount++;
+        }
+        lastPixelLeft = currentPixel;
+    }
+    
+    // 从中间向右搜索，统计白到黑的跳变
+    UPix lastPixelRight = getPixelOrigin(midX, scanY);
+    for(UPos x = midX + 1; x < MT9V03X_W - 1; x++){
+        UPix currentPixel = getPixelOrigin(x, scanY);
+        // 检测白到黑的跳变
+        if(lastPixelRight > localThres && currentPixel <= localThres){
+            bwJumpCount++;
+        }
+        lastPixelRight = currentPixel;
+    }
+    
+    // 更新BWCount（用于调试和状态判断）
+    BWCount = bwJumpCount;
+    
+    // ========== 暂时禁用停车逻辑，用于调试其他路况检测 ==========
+    // 判断是否为斑马线：跳变次数大于等于阈值
+    // 暂时只记录BWCount，不触发停车
+    // 根据比赛要求：
+    // 1. 初始状态时面对斑马线，需要行驶过斑马线（不触发停车）
+    // 2. 完成整个赛道后停在斑马线前约10~25cm（触发停车）
+    // 使用静态变量记录是否已经通过过斑马线
+    static uint8 zebraCrossed = FALSE;
+    
+    // 检测到斑马线时，只输出调试信息，不触发停车
+    if(bwJumpCount >= BW_JUMP_THRES){
+        if(!zebraCrossed){
+            zebraCrossed = TRUE;
+            printf("[斑马线] 检测到斑马线 (BWCount=%d)，但停车逻辑已禁用\r\n", bwJumpCount);
+        }
+        // 暂时注释掉停车逻辑，用于调试其他路况检测
+        /*
+        uint8 shouldStop = FALSE;
+        
+        if(zebraCrossed){
+            shouldStop = TRUE;
+        } else if(curState != GoStraight){
+            shouldStop = TRUE;
+        } else if(lostStatus != 0 && lptsN < 3 && rptsN < 3){
+            shouldStop = TRUE;
+        } else {
+            zebraCrossed = TRUE;
+            printf("[斑马线] 第一次检测到，继续行驶 (BWCount=%d)\r\n", bwJumpCount);
+        }
+        
+        if(shouldStop){
+            curState = StopCar;
+            printf("[斑马线] 第二次检测到，停车 (BWCount=%d)\r\n", bwJumpCount);
+        }
+        */
     }
 }
 
 void getTrackMethod(void){
-    // 这里你可能用到 getTrackLineViaPointAndAngle 函数或者 getTrackLine 函数，思考一下使用场景呗
-    if(curState==GoCross&&(0)){ // <代码挖空自己补> 大概什么严重挫折/qwq
-        genAngle = 0.0; // <代码挖空自己补> 算一下 genAngle 吧
-        if(0) // <代码挖空自己补>
-            getTrackLineViaPointAndAngle(genAngle,0,0);
-        else getTrackLine();
-    }else if(curState==GoCircle&&(circleState==CircleRunPre)){
-        if(circleDir==RightCircle)
-            getTrackLineViaPointAndAngle(0.0,0,0); // 参数自己定
-        else getTrackLineViaPointAndAngle(0.0,0,0); // 参数自己定
-    }else if(curState==GoCircle&&(circleState==CircleOutPre||(circleState==CircleOutFound&&(
-            (circleDir==RightCircle&&(VId[0]<10||(!lptVFound())))||
-            (circleDir==LeftCircle&&(VId[1]<10||(!rptVFound())))
-        )))){
-        if(circleDir==RightCircle) getTrackLineViaPointAndAngle(0.0,0,0);
-        else getTrackLineViaPointAndAngle(0.0,0,0);
-    }else{
+    // 根据状态选择合适的中线生成方法
+    // 原则：优先使用基于边线的方法（中点或偏移），只在特殊状态使用固定角度
+    
+    // 1. 十字路口特殊处理（CROSS_BEGIN状态，遇到严重挫折时）
+    // 根据图片：CROSS_BEGIN → CROSS_IN 的条件是"近线过少/距离角点过近"
+    // 但即使在这种情况下，如果边线可用，优先使用边线方法
+    if(curState==GoCross && ((lptsN<5||rptsN<5) || (lostStatus&3) || (LId[0]>0&&LId[0]<10) || (LId[1]>0&&LId[1]<10))){
+        // 优先检查：如果边线仍然可用，使用边线方法（更稳定）
+        if((lptsN > 5 && rptsN > 5 && (lostStatus & 3) == 0) || 
+           (lptsN > 5 && (lostStatus & 1) == 0) || 
+           (rptsN > 5 && (lostStatus & 2) == 0)){
+            // 边线可用，使用常规方法（基于边线）
+            getTrackLine();
+            return;
+        }
+        
+        // 边线不可用，才使用固定角度方法
+        // 计算genAngle：根据边线的角度变化率
+        if(lptsN>5 && rptsN>5){
+            // 左右都有足够的点，取平均角度
+            genAngle = (borderLAng[0] + borderRAng[0]) / 2.0f;
+        } else if(lptsN>5){
+            // 只有左边有点，基于左边角度
+            genAngle = borderLAng[0];
+        } else if(rptsN>5){
+            // 只有右边有点，基于右边角度
+            genAngle = borderRAng[0];
+        } else {
+            // 都没有足够的点，保持原有角度（如果之前计算过）
+            // genAngle保持不变
+        }
+        
+        // 如果genAngle有效，使用固定角度生成中线（巡远线）
+        if(genAngle > 1e-8 || genAngle < -1e-8){
+            getTrackLineViaPointAndAngle(genAngle, 0, 0);
+        } else {
+            // 角度无效，使用常规方法（尝试使用可用的边线）
+            getTrackLine();
+        }
+    }
+    // 2. 十字路口中间状态（CROSS_IN），使用保存的角度巡远线
+    else if(curState==GoCrossMid){
+        // 使用保存的genAngle或默认直线角度（PI/2，即垂直向上）
+        if(genAngle > 1e-8 || genAngle < -1e-8){
+            getTrackLineViaPointAndAngle(genAngle, 0, 0);
+        } else {
+            getTrackLineViaPointAndAngle(PI/2, 0, 0); // 默认直线前进
+        }
+    }
+    // 3. 圆环进环预备状态（CircleRunPre），需要补边线或切换为固定斜线
+    else if(curState==GoCircle && circleState==CircleRunPre){
+        // 根据图片：进环时，右边连续，左边呈弧段，线出屏幕早
+        // 需要补边线或者跟踪的中线切换为一条固定斜着的线
+        // 左圆环：左边线出去早，使用固定斜线（向左倾斜）
+        // 右圆环：右边线出去早，使用固定斜线（向右倾斜）
+        FPos circleAngle = 0.0f;
+        if(circleDir == LeftCircle){
+            // 左圆环：向左倾斜（负角度，约-30度到-45度）
+            circleAngle = -PI/6; // -30度
+        } else if(circleDir == RightCircle){
+            // 右圆环：向右倾斜（正角度，约30度到45度）
+            circleAngle = PI/6; // 30度
+        }
+        getTrackLineViaPointAndAngle(circleAngle, 0, 0);
+    }
+    // 4. 圆环出环状态（CircleOutPre/CircleOutFound），使用固定角度
+    else if(curState==GoCircle && (circleState==CircleOutPre || circleState==CircleOutFound)){
+        // 根据图片：出环时，右侧角点消失，边界起始点变高，右线连续
+        // 使用固定角度，逐渐回到直线
+        FPos exitAngle = 0.0f;
+        if(circleDir == LeftCircle){
+            // 左圆环出环：逐渐向右（正角度）
+            exitAngle = PI/12; // 15度
+        } else if(circleDir == RightCircle){
+            // 右圆环出环：逐渐向左（负角度）
+            exitAngle = -PI/12; // -15度
+        }
+        getTrackLineViaPointAndAngle(exitAngle, 0, 0);
+    }
+    // 5. 其他情况：使用常规方法（从边线生成中线）
+    else{
         getTrackLine();
     }
 }
 void getTrackLine(){
     // 优先方案：如果左右边线都检测到，计算中点作为中线（更准确）
     // 如果只有一边线，才使用平移方法
+    // 记录上一帧的trackState，用于检测切换
+    static TrackState lastTrackState = TrackLeft;
+    uint8 trackStateChanged = (trackState != lastTrackState);
+    lastTrackState = trackState;
+    
     if(lptsN > 5 && rptsN > 5 && (lostStatus & 3) == 0){
         // 左右边线都检测到，计算中点作为中线（更准确）
         // 使用较短的边线长度作为基准，避免越界
@@ -805,8 +1027,46 @@ void getTrackLine(){
             }
             
             // 计算中点作为中线点
-            trackPts[0][i] = (borderLPts[0][i] + borderRPts[0][bestRIdx]) / 2.0f;
-            trackPts[1][i] = (borderLPts[1][i] + borderRPts[1][bestRIdx]) / 2.0f;
+            FPos midX = (borderLPts[0][i] + borderRPts[0][bestRIdx]) / 2.0f;
+            FPos midY = (borderLPts[1][i] + borderRPts[1][bestRIdx]) / 2.0f;
+            
+            // 合理性检查：确保中线在左右边线之间
+            FPos leftX = borderLPts[0][i];
+            FPos rightX = borderRPts[0][bestRIdx];
+            if(leftX < rightX){
+                // 正常情况：左边线在左，右边线在右
+                if(midX < leftX || midX > rightX){
+                    // 中点超出范围，使用边线中点
+                    midX = (leftX + rightX) / 2.0f;
+                }
+            } else {
+                // 异常情况：边线交叉或顺序错误，使用简单中点
+                midX = (leftX + rightX) / 2.0f;
+            }
+            
+            // 平滑过渡：如果trackState切换，使用上一帧的中线进行平滑
+            if(trackStateChanged && lastTptsN > 0 && i < lastTptsN){
+                // 找到上一帧中Y坐标最接近的点
+                UDPos bestLastIdx = 0;
+                FPos minLastDist = fabsf(lastTrackPts[1][0] - midY);
+                for(UDPos j = 1; j < lastTptsN; j++){
+                    FPos dist = fabsf(lastTrackPts[1][j] - midY);
+                    if(dist < minLastDist){
+                        minLastDist = dist;
+                        bestLastIdx = j;
+                    }
+                }
+                
+                // 如果距离不太远，进行平滑过渡（加权平均）
+                if(minLastDist < 20.0f){  // 20像素范围内才平滑
+                    FPos smoothFactor = 0.7f;  // 新值权重70%，旧值权重30%
+                    midX = midX * smoothFactor + lastTrackPts[0][bestLastIdx] * (1.0f - smoothFactor);
+                    midY = midY * smoothFactor + lastTrackPts[1][bestLastIdx] * (1.0f - smoothFactor);
+                }
+            }
+            
+            trackPts[0][i] = midX;
+            trackPts[1][i] = midY;
         }
     } else {
         // 只有一边线或边线点数不足，使用平移方法
@@ -817,6 +1077,7 @@ void getTrackLine(){
         
         // 偏移边线到中线：沿法向方向平移TRACK_DIS距离
         // 需要计算每个点的法向方向，然后沿法向平移
+        // trackStateChanged已在函数开始处定义，这里可以直接使用
         for(UDPos i = 0; i < num && i < MAXX+MAXY; i++) {
             if(i == 0 || i >= num - 1){
                 // 首尾点：使用切线方向近似
@@ -831,15 +1092,40 @@ void getTrackLine(){
                     dy /= dn;
                     // 法向方向（顺时针旋转90度）：(dx, dy) -> (-dy, dx)
                     // 左边线向右平移（法向方向），右边线向左平移（法向方向）
+                    FPos newX, newY;
                     if(trackState == TrackLeft){
                         // 左边线：向右平移（法向为(-dy, dx)）
-                        trackPts[0][i] = borderPtsX[i] - dy * TRACK_DIS;
-                        trackPts[1][i] = borderPtsY[i] + dx * TRACK_DIS;
+                        newX = borderPtsX[i] - dy * TRACK_DIS;
+                        newY = borderPtsY[i] + dx * TRACK_DIS;
                     } else {
                         // 右边线：向左平移（法向为(dy, -dx)）
-                        trackPts[0][i] = borderPtsX[i] + dy * TRACK_DIS;
-                        trackPts[1][i] = borderPtsY[i] - dx * TRACK_DIS;
+                        newX = borderPtsX[i] + dy * TRACK_DIS;
+                        newY = borderPtsY[i] - dx * TRACK_DIS;
                     }
+                    
+                    // 平滑过渡：如果trackState切换，使用上一帧的中线进行平滑
+                    if(trackStateChanged && lastTptsN > 0 && i < lastTptsN){
+                        // 找到上一帧中Y坐标最接近的点
+                        UDPos bestLastIdx = 0;
+                        FPos minLastDist = fabsf(lastTrackPts[1][0] - newY);
+                        for(UDPos j = 1; j < lastTptsN; j++){
+                            FPos dist = fabsf(lastTrackPts[1][j] - newY);
+                            if(dist < minLastDist){
+                                minLastDist = dist;
+                                bestLastIdx = j;
+                            }
+                        }
+                        
+                        // 如果距离不太远，进行平滑过渡（加权平均）
+                        if(minLastDist < 20.0f){  // 20像素范围内才平滑
+                            FPos smoothFactor = 0.7f;  // 新值权重70%，旧值权重30%
+                            newX = newX * smoothFactor + lastTrackPts[0][bestLastIdx] * (1.0f - smoothFactor);
+                            newY = newY * smoothFactor + lastTrackPts[1][bestLastIdx] * (1.0f - smoothFactor);
+                        }
+                    }
+                    
+                    trackPts[0][i] = newX;
+                    trackPts[1][i] = newY;
                 } else {
                     // 距离太近，直接复制
                     trackPts[0][i] = borderPtsX[i];
@@ -858,15 +1144,40 @@ void getTrackLine(){
                     dy /= dn;
                     // 法向方向（顺时针旋转90度）：(dx, dy) -> (-dy, dx)
                     // 左边线向右平移，右边线向左平移
+                    FPos newX, newY;
                     if(trackState == TrackLeft){
                         // 左边线：向右平移（法向为(-dy, dx)）
-                        trackPts[0][i] = borderPtsX[i] - dy * TRACK_DIS;
-                        trackPts[1][i] = borderPtsY[i] + dx * TRACK_DIS;
+                        newX = borderPtsX[i] - dy * TRACK_DIS;
+                        newY = borderPtsY[i] + dx * TRACK_DIS;
                     } else {
                         // 右边线：向左平移（法向为(dy, -dx)）
-                        trackPts[0][i] = borderPtsX[i] + dy * TRACK_DIS;
-                        trackPts[1][i] = borderPtsY[i] - dx * TRACK_DIS;
+                        newX = borderPtsX[i] + dy * TRACK_DIS;
+                        newY = borderPtsY[i] - dx * TRACK_DIS;
                     }
+                    
+                    // 平滑过渡：如果trackState切换，使用上一帧的中线进行平滑
+                    if(trackStateChanged && lastTptsN > 0 && i < lastTptsN){
+                        // 找到上一帧中Y坐标最接近的点
+                        UDPos bestLastIdx = 0;
+                        FPos minLastDist = fabsf(lastTrackPts[1][0] - newY);
+                        for(UDPos j = 1; j < lastTptsN; j++){
+                            FPos dist = fabsf(lastTrackPts[1][j] - newY);
+                            if(dist < minLastDist){
+                                minLastDist = dist;
+                                bestLastIdx = j;
+                            }
+                        }
+                        
+                        // 如果距离不太远，进行平滑过渡（加权平均）
+                        if(minLastDist < 20.0f){  // 20像素范围内才平滑
+                            FPos smoothFactor = 0.7f;  // 新值权重70%，旧值权重30%
+                            newX = newX * smoothFactor + lastTrackPts[0][bestLastIdx] * (1.0f - smoothFactor);
+                            newY = newY * smoothFactor + lastTrackPts[1][bestLastIdx] * (1.0f - smoothFactor);
+                        }
+                    }
+                    
+                    trackPts[0][i] = newX;
+                    trackPts[1][i] = newY;
                 } else {
                     // 距离太近，直接复制
                     trackPts[0][i] = borderPtsX[i];
@@ -874,6 +1185,13 @@ void getTrackLine(){
                 }
             }
         }
+    }
+    
+    // 保存当前帧的中线，用于下一帧的平滑过渡
+    lastTptsN = tptsN;
+    for(UDPos i = 0; i < tptsN && i < MAXX+MAXY; i++){
+        lastTrackPts[0][i] = trackPts[0][i];
+        lastTrackPts[1][i] = trackPts[1][i];
     }
 }
 void getTrackLineViaPointAndAngle(FPos angle,FPos x0,FPos y0){ // angle 弧度输入， .__为0; ! 为 pi/2 ; __. 为pi
@@ -890,9 +1208,31 @@ void getTrackLineViaPointAndAngle(FPos angle,FPos x0,FPos y0){ // angle 弧度输入
         }
     }
     tptsN=(MAXX+MAXY)/RESAMPLE_DIS;
-    for(UDPos i=0;i<tptsN;i++){
+    if(tptsN > MAXX+MAXY) tptsN = MAXX+MAXY;
+    
+    // 合理性检查：确保固定角度线不会横贯整个赛道
+    // 如果角度接近水平（接近0或PI），限制长度
+    FPos absAngle = (angle > 0) ? angle : -angle;
+    FPos normalizedAngle = absAngle;
+    while(normalizedAngle > PI) normalizedAngle -= PI;
+    if(normalizedAngle > PI/2) normalizedAngle = PI - normalizedAngle;
+    
+    // 如果角度接近水平（小于30度），限制生成的点数，避免横贯赛道
+    if(normalizedAngle < PI/6){  // 小于30度
+        UDPos maxPoints = (UDPos)(MAXY / RESAMPLE_DIS);  // 限制为图像高度
+        if(tptsN > maxPoints) tptsN = maxPoints;
+    }
+    
+    for(UDPos i=0;i<tptsN && i < MAXX+MAXY;i++){
         trackPts[0][i]=x0+i*cos(angle)*RESAMPLE_DIS;
         trackPts[1][i]=y0-i*sin(angle)*RESAMPLE_DIS;
+    }
+    
+    // 保存当前帧的中线，用于下一帧的平滑过渡
+    lastTptsN = tptsN;
+    for(UDPos i = 0; i < tptsN && i < MAXX+MAXY; i++){
+        lastTrackPts[0][i] = trackPts[0][i];
+        lastTrackPts[1][i] = trackPts[1][i];
     }
 }
 uint8* genOutput(){ // 调试的时候，可以用它生成一幅标记左右点的图像
@@ -1035,45 +1375,14 @@ void printBorderLineInfo(void){
     static uint32 frameCount = 0;
     frameCount++;
     
-    // 每10帧打印一次，避免输出过多
-    if(frameCount % 10 == 0){
-        printf("=== 边线检测结果 ===\r\n");
-        printf("左边线点数: %d\r\n", lptsN);
-        printf("右边线点数: %d\r\n", rptsN);
-        printf("阈值: %d\r\n", THRES);
-        printf("丢失状态: %d (1=左丢, 2=右丢, 3=全丢)\r\n", lostStatus);
-        
-        // 打印前5个左边线点坐标
-        if(lptsN > 0){
-            printf("左边线前5个点: ");
-            UDPos printCount = (lptsN < 5) ? lptsN : 5;
-            for(UDPos i = 0; i < printCount; i++){
-                printf("(%.1f,%.1f) ", borderLPts[0][i], borderLPts[1][i]);
-            }
-            printf("\r\n");
+    // 每50帧打印一次，避免输出过多（与状态输出同步）
+    if(frameCount % 50 == 0){
+        printf("[边线] L:%d R:%d | THRES:%d | LOST:%d", lptsN, rptsN, THRES, lostStatus);
+        if(BWCount >= BW_JUMP_THRES){
+            printf(" | 斑马线:%d", BWCount);
+            if(curState == StopCar) printf("(停车)");
         }
-        
-        // 打印前5个右边线点坐标
-        if(rptsN > 0){
-            printf("右边线前5个点: ");
-            UDPos printCount = (rptsN < 5) ? rptsN : 5;
-            for(UDPos i = 0; i < printCount; i++){
-                printf("(%.1f,%.1f) ", borderRPts[0][i], borderRPts[1][i]);
-            }
-            printf("\r\n");
-        }
-        
-        // 判断边线检测是否成功
-        if(lptsN > 0 && rptsN > 0){
-            printf("边线检测: 成功 (左右边线都已检测到)\r\n");
-        } else if(lptsN > 0){
-            printf("边线检测: 部分成功 (仅左边线)\r\n");
-        } else if(rptsN > 0){
-            printf("边线检测: 部分成功 (仅右边线)\r\n");
-        } else {
-            printf("边线检测: 失败 (未检测到边线)\r\n");
-        }
-        printf("==================\r\n");
+        printf("\r\n");
     }
 }
 
@@ -1097,49 +1406,6 @@ void genBinaryImageIPT(void){
     }
 }
 
-// 辅助函数：查找原始坐标(u,v)对应的逆透视变换后坐标
-static void findIPTCoord(UPos u, UPos v, UPos *outX, UPos *outY){
-    FPos minDist = 1e10;
-    FPos bestX = 0, bestY = 0;
-    
-    // 估算搜索范围：逆透视变换通常是连续的，所以从中心开始搜索
-    UPos centerY = v * MAXY / MT9V03X_H;
-    UPos centerX = u * MAXX / MT9V03X_W;
-    
-    // 扩大搜索范围，确保能找到映射（逆透视变换可能非线性较强）
-    int searchRange = 20;  // 从10增加到20，提高搜索成功率
-    UPos startY = (centerY > searchRange) ? (centerY - searchRange) : 0;
-    UPos endY = (centerY + searchRange < MAXY) ? (centerY + searchRange) : MAXY - 1;
-    UPos startX = (centerX > searchRange) ? (centerX - searchRange) : 0;
-    UPos endX = (centerX + searchRange < MAXX) ? (centerX + searchRange) : MAXX - 1;
-    
-    // 如果估算位置超出范围，扩大搜索
-    if(startY >= MAXY || endY < 0 || startX >= MAXX || endX < 0){
-        startY = 0;
-        endY = MAXY - 1;
-        startX = 0;
-        endX = MAXX - 1;
-    }
-    
-    for(UPos y = startY; y <= endY && y < MAXY; y++){
-        for(UPos x = startX; x <= endX && x < MAXX; x++){
-            UPos mappedU = INV_PLOT[y][x][0];
-            UPos mappedV = INV_PLOT[y][x][1];
-            
-            // 计算距离（使用平方距离，避免开方运算）
-            FPos dist = (mappedU - u) * (mappedU - u) + (mappedV - v) * (mappedV - v);
-            
-            if(dist < minDist){
-                minDist = dist;
-                bestX = x;
-                bestY = y;
-            }
-        }
-    }
-    
-    *outX = (UPos)bestX;
-    *outY = (UPos)bestY;
-}
 
 // 辅助函数：在逆透视变换后的图像上标记点（边线用）
 static void markPointIPT(UPos x, UPos y){
